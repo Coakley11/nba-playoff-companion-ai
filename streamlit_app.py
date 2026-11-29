@@ -785,7 +785,17 @@ def _configure_app_shell():
     """One-time Streamlit page shell (title, global CSS). Called from main() only."""
     import portfolio_polish as pp
 
-    st.set_page_config(page_title="Daniel Cohen — NBA Playoff Companion AI", page_icon="🏀", layout="wide")
+    try:
+        from nba_brand_assets import nba_page_icon
+        _page_icon = nba_page_icon()
+    except Exception:
+        _page_icon = "🏀"
+    st.set_page_config(page_title="Daniel Cohen — NBA Playoff Companion AI", page_icon=_page_icon, layout="wide")
+    try:
+        from nba_brand_assets import render_nba_sidebar_logo
+        render_nba_sidebar_logo(st)
+    except Exception:
+        pass
     pp.inject_polish_css(st, app_slug="nba")
     _inject_global_app_css()
 

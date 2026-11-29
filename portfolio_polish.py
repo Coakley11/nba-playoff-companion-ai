@@ -204,6 +204,13 @@ def inject_polish_css(st, *, app_slug: str = "app") -> None:
             max-width: 100%;
             box-sizing: border-box;
         }}
+        .pp-nba-hero--logo {{ display: flex; align-items: center; gap: 24px; }}
+        .pp-nba-hero-logo {{ width: 104px; height: 104px; flex-shrink: 0; object-fit: contain; border-radius: 18px; }}
+        .pp-nba-hero-text {{ min-width: 0; }}
+        @media (max-width: 640px) {{
+            .pp-nba-hero--logo {{ flex-direction: column; align-items: flex-start; gap: 14px; }}
+            .pp-nba-hero-logo {{ width: 72px; height: 72px; border-radius: 14px; }}
+        }}
         .pp-nba-hero-kicker {{
             font-size: 13px;
             font-weight: 700;
@@ -293,15 +300,23 @@ def render_nba_suite_header(st, *, workspace_label: str = "") -> None:
         if profile
         else ""
     )
+    try:
+        from nba_brand_assets import nba_hero_logo_html
+        logo = nba_hero_logo_html()
+    except Exception:
+        logo = ""
     st.markdown(
         f"""
-        <div class="pp-nba-hero">
+        <div class="pp-nba-hero{' pp-nba-hero--logo' if logo else ''}">
+            {logo}
+            <div class="pp-nba-hero-text">
             <div class="pp-nba-hero-kicker">2026 NBA Playoffs</div>
             <h2>Daniel Cohen NBA Playoff Companion AI</h2>
             <div class="pp-nba-hero-sub">
                 Live game center, playoff tracking, matchup intelligence, and fan-focused analysis.
             </div>
             {profile_line}
+            </div>
         </div>
         """,
         unsafe_allow_html=True,

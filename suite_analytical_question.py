@@ -981,7 +981,12 @@ def render_analyze_with_applied_math_sidebar(
         )
         submit_label = "Ask the Music Coach"
     elif is_nba:
-        st.sidebar.markdown("### Get Basketball Insight")
+        try:
+            from suite_ami_brand import render_ami_heading
+
+            render_ami_heading(st.sidebar, "Get Basketball Insight")
+        except Exception:
+            st.sidebar.markdown("### Get Basketball Insight")
         st.sidebar.caption(
             "Ask an NBA or playoff question about the team, matchup, or page you're viewing."
         )
