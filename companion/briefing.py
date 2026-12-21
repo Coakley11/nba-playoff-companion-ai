@@ -117,10 +117,15 @@ def _outlook_lines(out: Briefing, standings: list[dict], team: str) -> None:
         out.add(f"Playoff picture: {place}, {games(o['vs_ten_line'])} behind the last play-in spot.")
 
 
+def chance_text(p: float) -> str:
+    """Never '100%' or '0%' for something that has not happened yet."""
+    return "over 99%" if p > 0.99 else "under 1%" if p < 0.01 else f"{p:.0%}"
+
+
 def _estimate_line(out: Briefing, team: str, home_prob: float, home: bool, detail: str) -> None:
     ours = home_prob if home else 1 - home_prob
     out.home_prob = home_prob
-    out.add(f"{wp.LABEL}: {ours:.0%} chance the {nickname(team)} win{detail}.", ESTIMATE)
+    out.add(f"{wp.LABEL}: {chance_text(ours)} chance the {nickname(team)} win{detail}.", ESTIMATE)
 
 
 def live_lines(out: Briefing, team: str, game: dict, expected: float) -> None:

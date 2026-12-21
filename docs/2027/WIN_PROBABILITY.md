@@ -29,4 +29,5 @@ The previous formula ignored the clock. Up 5 at home with 10 seconds left, it sa
 
 - Slightly overconfident: estimates of 90% or more averaged 97% and came true 94% of the time.
 - The spread was raised from 13.7 to 14.5 to match the scoring spread in this same 2026-27 sample, so the in-game table is not a fully independent test. The 13.7 version also beat the previous formula at every checkpoint.
+- With under 12 seconds left the model keeps the spread of a 12-second game, so a one-shot lead is not called certain. That floor is a judgement, not a fitted value.
 - The last two minutes have not been tested against play-by-play. Do that before relying on late-game numbers in the playoffs.
