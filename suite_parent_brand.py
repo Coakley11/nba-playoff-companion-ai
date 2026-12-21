@@ -1,13 +1,31 @@
 """Official parent-brand artwork; no authentication, state or network behavior."""
 from base64 import b64encode
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 
 LOGO = Path(__file__).resolve().parent / "static" / "branding" / "daniel_ai_suite.png"
 
+SCREEN_WIDTH = 1000  # sharp at every size used below, including high-density screens
+
+
 @lru_cache(maxsize=1)
 def suite_logo_uri():
-    return "data:image/png;base64," + b64encode(LOGO.read_bytes()).decode("ascii")
+    """The approved raster, scaled down for the screen. Same picture, same proportions.
+
+    Local change from Command Center's copy: the full 1.2 MB file was re-read by the browser on every refresh,
+    which cost over a second per draft pick (measured 2026-12-21).
+    """
+    try:
+        from PIL import Image
+
+        with Image.open(LOGO) as art:
+            height = round(art.height * SCREEN_WIDTH / art.width)
+            small = BytesIO()
+            art.convert("RGB").resize((SCREEN_WIDTH, height), Image.LANCZOS).save(small, "WEBP", quality=90)
+        return "data:image/webp;base64," + b64encode(small.getvalue()).decode("ascii")
+    except Exception:  # never lose the logo over an image library
+        return "data:image/png;base64," + b64encode(LOGO.read_bytes()).decode("ascii")
 
 def render_suite_logo(target, *, placement="sidebar"):
     """Full readable wordmark on a white surface, preserving original proportions."""
