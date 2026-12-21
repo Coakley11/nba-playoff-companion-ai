@@ -59,16 +59,16 @@ class TestWorkspaceAccountOwnership(unittest.TestCase):
         self.assertNotIn("daniel", allowed)
         self.assertNotIn("guest", allowed)
 
-    def test_admin_account_gets_its_own_and_the_demo_workspaces(self) -> None:
-        allowed = allowed_workspaces_for_user("coakley11")
-        self.assertIn("coakley11", allowed)
-        self.assertIn("daniel", allowed)
-
     def test_new_account_gets_single_owned_workspace(self) -> None:
-        allowed = allowed_workspaces_for_user("newfan")
-        self.assertEqual(allowed, ("newfan",))
+        allowed = allowed_workspaces_for_user("jordan99")
+        self.assertEqual(allowed, ("jordan99",))
         self.assertNotIn("guest", allowed)
         self.assertNotIn("test_user", allowed)
+
+    def test_coakley11_admin_gets_demo_workspaces(self) -> None:
+        allowed = allowed_workspaces_for_user("coakley11")
+        self.assertIn("coakley11", allowed)
+        self.assertNotIn("daniel", allowed)
 
     def test_auto_provision_owned_workspace_on_login(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -166,7 +166,7 @@ class TestWorkspaceAccountOwnership(unittest.TestCase):
             self.assertGreaterEqual(enforce_mock.call_count, 1)
 
     def test_bootstrap_auth_before_workspace_non_admin(self) -> None:
-        """Startup smoke: stale daniel session + foreign URL → jordan99 after bootstrap."""
+        """Startup smoke: stale daniel session + foreign URL → owned workspace after bootstrap."""
         session = _auth_session(
             user_id="uuid-jordan",
             email="jordan99@example.com",
@@ -246,7 +246,7 @@ class TestWorkspaceAccountOwnership(unittest.TestCase):
                 self.assertEqual(load_persisted_workspace_id(session_state=None), "guest")
                 self.assertEqual(load_persisted_workspace_id(session_state={}), "guest")
 
-    def test_admin_presets_include_owned_and_demo(self) -> None:
+    def test_coakley11_admin_presets_include_owned_and_demo(self) -> None:
         st = _FakeSt(
             _auth_session(
                 user_id="uuid-coakley",
@@ -262,27 +262,27 @@ class TestWorkspaceAccountOwnership(unittest.TestCase):
             presets = _workspace_presets_for_session(st)
             ids = {p["id"] for p in presets}
             self.assertIn("coakley11", ids)
+            self.assertNotIn("daniel", ids)
             self.assertIn("guest", ids)
+            self.assertIn("ariel", ids)
 
-    def test_coakley11_workspace_picker_hidden(self) -> None:
+    def test_non_admin_workspace_picker_hidden(self) -> None:
         session = _auth_session(
-            user_id="uuid-coakley",
-            email="coakley11@aol.com",
-            external_id="coakley11",
+            user_id="uuid-jordan",
+            email="jordan99@example.com",
+            external_id="jordan99",
         )
-        session[SESSION_KEY] = "coakley11"
+        session[SESSION_KEY] = "jordan99"
         st = _FakeSt(session)
         with patch("suite_auth.is_auth_enabled", return_value=True), patch(
             "suite_auth.is_authenticated", return_value=True
-        ), patch("suite_workspace_registry.can_switch_workspaces", return_value=False), patch(
-            "suite_workspace.bootstrap_suite_workspace", return_value="coakley11"
-        ), patch("suite_auth.enforce_workspace_ownership"), patch(
-            "streamlit.selectbox"
-        ) as select_mock:
+        ), patch("suite_workspace.bootstrap_suite_workspace", return_value="jordan99"), patch(
+            "suite_auth.enforce_workspace_ownership"
+        ), patch("streamlit.selectbox") as select_mock:
             from suite_workspace import render_workspace_selector_sidebar
 
             ws = render_workspace_selector_sidebar(st)
-            self.assertEqual(ws, "coakley11")
+            self.assertEqual(ws, "jordan99")
             select_mock.assert_not_called()
 
     def test_bootstrap_refresh_stays_coakley11(self) -> None:

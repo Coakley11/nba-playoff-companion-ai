@@ -18181,6 +18181,10 @@ def main():
     except Exception:
         pass
 
+    from nba_persistent_state import start_clean_for_new_account
+
+    start_clean_for_new_account(st)
+
     try:
         from nba_startup import ensure_fast_load_defaults
 
