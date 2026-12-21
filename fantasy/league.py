@@ -12,7 +12,7 @@ from collections.abc import Callable
 from fantasy.lineup import roster_fits
 from fantasy.rules import Settings
 
-FORMING, ACTIVE, PLAYOFFS, COMPLETE = "forming", "active", "playoffs", "complete"
+FORMING, DRAFTING, ACTIVE, PLAYOFFS, COMPLETE = "forming", "drafting", "active", "playoffs", "complete"
 _CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
 DAY = 86400
 
@@ -44,7 +44,7 @@ def create(name: str, owner: str, owner_name: str, team_name: str, settings: Set
     league = {"id": _id("lg"), "name": _text(name, "League name"), "size": size, "status": FORMING,
               "commissioner": owner, "code": _code(), "settings": settings.to_state(), "members": {}, "teams": {},
               "rosters": {}, "waived": {}, "claims": [], "priority": [], "trades": [], "schedule": [],
-              "results": [], "bracket": [], "champion": None, "log": [], "messages": [], "created": now, "revision": 0}
+              "results": [], "bracket": [], "champion": None, "start": None, "lineups": {}, "locked": {}, "scored": 0, "log": [], "messages": [], "created": now, "revision": 0}
     _seat(league, owner, owner_name, team_name)
     return league
 
@@ -70,6 +70,10 @@ def _member_team(league: dict, user: str) -> str:
     if user not in league["members"]:
         raise LeagueError("You are not in this league.")
     return league["members"][user]["team"]
+
+
+def team_of(league: dict, user: str) -> str:
+    return _member_team(league, user)
 
 
 def _commissioner(league: dict, user: str) -> None:
@@ -138,15 +142,40 @@ def change_settings(league: dict, actor: str, settings: Settings, now: float) ->
 
 # --- rosters ----------------------------------------------------------------------------------------------
 
-def finish_draft(league: dict, actor: str, rosters: dict[str, list[str]], weeks: int, now: float) -> None:
+def check_ready_to_draft(league: dict, actor: str) -> None:
     _commissioner(league, actor)
-    if league["status"] != FORMING:
+    if league["status"] not in (FORMING, DRAFTING):
+        raise LeagueError("This league has already drafted.")
+    if len(league["teams"]) < league["settings"]["playoff_teams"]:
+        raise LeagueError(f"The playoffs need {league['settings']['playoff_teams']} teams. Invite more managers, or "
+                          "lower the playoff size in the settings.")
+
+
+def start_drafting(league: dict, actor: str) -> None:
+    """No joining, leaving or settings changes while the draft room is open."""
+    check_ready_to_draft(league, actor)
+    league["status"] = DRAFTING
+
+
+def cancel_drafting(league: dict, actor: str) -> None:
+    _commissioner(league, actor)
+    if league["status"] != DRAFTING:
+        raise LeagueError("There is no open draft room to close.")
+    league["status"] = FORMING
+
+
+def finish_draft(league: dict, actor: str, rosters: dict[str, list[str]], weeks: int, now: float,
+                 *, start: str | None = None) -> None:
+    """``start``: the first Monday of play, as an ISO date."""
+    _commissioner(league, actor)
+    if league["status"] not in (FORMING, DRAFTING):
         raise LeagueError("This league has already drafted.")
     everyone = [p for r in rosters.values() for p in r]
     if set(rosters) != set(league["teams"]) or len(everyone) != len(set(everyone)):
         raise LeagueError("The draft results do not match this league's teams.")
     league["rosters"] = {t: list(r) for t, r in rosters.items()}
     league["schedule"] = round_robin(list(league["teams"]), weeks)
+    league["start"] = start
     league["status"] = ACTIVE
     _log(league, now, "The draft is complete. Rosters are set.")
 
@@ -414,6 +443,7 @@ def view_for(league: dict, user: str) -> dict:
     shown["claims"] = [c for c in league["claims"] if c["team"] == team]
     shown["trades"] = [t for t in league["trades"] if t["status"] == "accepted" or team in (t["from"], t["to"])]
     shown["log"] = [e for e in league["log"] if e["users"] is None or user in e["users"]]
+    shown["lineups"] = {t: v for t, v in league["lineups"].items() if t == team}  # others see it once the week starts
     if user != league["commissioner"]:
         shown.pop("code")
     return shown

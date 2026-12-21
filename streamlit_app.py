@@ -790,7 +790,7 @@ def _configure_app_shell():
         _page_icon = nba_page_icon()
     except Exception:
         _page_icon = "🏀"
-    st.set_page_config(page_title="Daniel Cohen — NBA Playoff Companion AI", page_icon=_page_icon, layout="wide")
+    st.set_page_config(page_title="Basketball Companion", page_icon=_page_icon, layout="wide")
     try:
         from nba_brand_assets import render_nba_sidebar_logo
         render_nba_sidebar_logo(st)
@@ -2731,6 +2731,14 @@ def _peek_sidebar_page_key():
         label = PAGE_LABEL_ALIASES.get(str(last), str(last))
         return PAGES.get(label)
     return None
+
+
+def _hoops_archive_open():
+    """True when the visitor is in the 2026 playoffs archive rather than the year-round pages."""
+    from hoops_core.navigation import follow_link, in_archive
+
+    follow_link(st.session_state)
+    return in_archive(st.session_state)
 
 
 def _is_lgc_route_early():
@@ -17048,7 +17056,7 @@ def franchise_history_data(team_name):
     from hoops_core.teams import resolve
 
     team = resolve(team_name)
-    official = default_provider().franchise(team["id"], playoffs=True) if team else None
+    official = default_provider().franchise(team["tricode"], playoffs=True) if team else None
     if not official or not official.ok:
         return data
     return {**data, "legends": with_official_totals(data.get("legends") or [], official.data)}
@@ -17977,7 +17985,6 @@ def render_dev_lab_page(team_name, profile, page_t0=None):
 # Sidebar
 # ==========================================================
 PAGES={
-    "🏀 My Team Today":"My Team Today",
     "🏠 Home Dashboard":"Home Dashboard",
     "🔴 Live Game Center":"Live Game Center",
     "🏆 Playoff Bracket":"Playoff Bracket",
@@ -18100,6 +18107,57 @@ def build_lineup_matchups(team_name, opp_name):
     }
 
 
+def _render_hoops_page(experience, page, pp):
+    """The year-round pages: NBA Companion and Fantasy Basketball."""
+    from hoops_core import navigation as hoops_nav
+
+    label = page if experience == hoops_nav.COMPANION else hoops_nav.FANTASY
+    if experience == hoops_nav.FANTASY:
+        from fantasy.ui import render_fantasy_home
+
+        render_fantasy_home(st)
+    else:
+        from companion.ui import render_page
+
+        render_page(st, page)
+    team = ""
+    try:
+        from companion.profile import SESSION_KEY, from_state
+        from hoops_core.teams import TEAMS
+
+        team = TEAMS[from_state(st.session_state.get(SESSION_KEY)).team]["name"]
+    except Exception:
+        pass
+    try:
+        from suite_analytical_question import render_applied_math_sidebar_entry, render_suite_applied_math_insight
+
+        render_applied_math_sidebar_entry(
+            st, source_app="nba", source_page=label, session_state=st.session_state,
+            developer_mode=can_show_developer_tools(st=st), context_extra={"team": team, "page": label},
+        )
+        render_suite_applied_math_insight(st, source_app="nba", source_page=label)
+    except Exception:
+        pass
+    if pp.skip_background_persistence(st):
+        return
+    try:
+        if st.session_state.get("_suite_activity_sig") != (team, label):
+            st.session_state["_suite_activity_sig"] = (team, label)
+            from nba_activity import log_from_page_context
+
+            log_from_page_context(team, label, label)
+    except Exception:
+        pass
+    try:
+        from nba_persistent_state import autosave_nba_state
+        from suite_user_persistence import clear_workspace_autosave_block
+
+        autosave_nba_state(st)
+        clear_workspace_autosave_block(st, "nba")
+    except Exception:
+        pass
+
+
 def main():
     """Streamlit app entry — sidebar, routing, and page rendering."""
     global USE_DEMO_BACKUP, ENABLE_BRACKET_API_REFRESH, SHOW_PERF_DEBUG, QA_MODE, ULTRA_FAST_VALIDATION_MODE
@@ -18187,7 +18245,7 @@ def main():
         pass
     mark_startup_phase(st, "header", boot_t0)
 
-    if _is_lgc_route_early():
+    if _hoops_archive_open() and _is_lgc_route_early():
         _run_lgc_emergency_route(boot_t0)
         return
 
@@ -18229,16 +18287,12 @@ def main():
 
     from hoops_core import navigation as hoops_nav
 
-    if hoops_nav.choose(st) == hoops_nav.FANTASY:
-        from fantasy.ui import render_fantasy_home
-
-        render_fantasy_home(st)
-        try:
-            autosave_nba_state(st)
-        except Exception:
-            pass
+    experience, hoops_page = hoops_nav.choose(st)
+    if hoops_page != hoops_nav.ARCHIVE:
+        _render_hoops_page(experience, hoops_page, pp)
         return
 
+    st.info("These pages cover the 2026 playoffs, which the Knicks won. They are kept as an archive and are not updated.")
     team_keys_sorted = sorted(TEAM_PROFILES.keys())
 
     st.sidebar.markdown("### Load speed")
@@ -18256,7 +18310,7 @@ def main():
         help="Fastest startup: demo snapshots and placeholders only — no live API, CDN, or Plotly.",
     )
     _sync_validation_mode_globals()
-    if _validation_mode_active() and _peek_sidebar_page_key() not in (None, "My Team Today"):
+    if _validation_mode_active():
         _render_validation_mode_banner()
 
     try:
@@ -18377,14 +18431,14 @@ def main():
         if _last in labels:
             st.session_state[NBA_PAGE_RADIO_KEY] = _last
         else:
-            st.session_state[NBA_PAGE_RADIO_KEY] = "🏀 My Team Today"
+            st.session_state[NBA_PAGE_RADIO_KEY] = "🏠 Home Dashboard"
     if st.session_state.get(NBA_PAGE_RADIO_KEY) not in labels:
         _last = st.session_state.get(NBA_PAGE_RADIO_KEY)
         _mapped = PAGE_LABEL_ALIASES.get(str(_last), str(_last)) if _last else None
         if _mapped in labels:
             st.session_state[NBA_PAGE_RADIO_KEY] = _mapped
         else:
-            st.session_state[NBA_PAGE_RADIO_KEY] = "🏀 My Team Today"
+            st.session_state[NBA_PAGE_RADIO_KEY] = "🏠 Home Dashboard"
     page_label = st.sidebar.radio("Choose page", labels, key=NBA_PAGE_RADIO_KEY)
     st.session_state["_nba_persist_team"] = favorite_team
     st.session_state["page_label_last"] = page_label
@@ -18451,10 +18505,6 @@ def main():
             render_fast_load_page_placeholder(st, page, favorite_team)
         except Exception:
             st.info(f"Fast load — {page} placeholder. Load full content when ready.")
-    elif page == "My Team Today":
-        from companion.ui import render_team_today
-
-        render_team_today(st, network=not _ultra_fast_active())
     elif page == "Home Dashboard":
         render_playoff_command_center(favorite_team)
     elif page == "Playoff Bracket":
@@ -18537,7 +18587,7 @@ def main():
 
     if not pp.is_capture_mode(st):
         st.divider()
-        st.caption("Daniel Cohen — NBA Playoff Companion AI | live bracket sync | automatic series tracking | previous rounds | live game center")
+        st.caption("Basketball Companion | 2026 playoffs archive")
 
 
 if __name__ == "__main__":

@@ -1,19 +1,22 @@
-"""Streamlit pages for the Basketball Companion."""
+"""Streamlit pages for the NBA Companion."""
 
 from __future__ import annotations
 
-import time
-from datetime import datetime, timezone
 from typing import Any
 
 from companion import briefing, facts, game_story, legacy
-from companion.profile import INTERESTS, MAX_PLAYERS, SESSION_KEY, from_state
-from hoops_core import teams, win_probability as wp
-from hoops_core.provider import NBAProvider, Sourced, default_provider
+from companion.profile import MAX_PLAYERS, SESSION_KEY, CompanionProfile, from_state
+from hoops_core import ai, teams
+from hoops_core import win_probability as wp
+from hoops_core.navigation import LEGACY, LIVE, STANDINGS, TODAY
+from hoops_core.provider import DataHub, default_provider
 from hoops_core.season import eastern_today, season_for
+from hoops_core.sourced import Sourced
 
 LIVE_REFRESH_SECONDS = 25
 
+
+# --- shared pieces ------------------------------------------------------------------------------------------
 
 def age_text(item: Sourced, now: float | None = None) -> str:
     age = item.age_seconds(now)
@@ -28,18 +31,198 @@ def age_text(item: Sourced, now: float | None = None) -> str:
 
 def freshness(st: Any, items: dict[str, Sourced]) -> None:
     """One line saying where the numbers came from and how old each feed is."""
-    parts = [f"{name} {age_text(item)}{' (saved copy)' if item.stale else ''}" for name, item in items.items()]
-    st.caption("Source: NBA stats · " + " · ".join(parts))
-    if any(item.stale for item in items.values()):
-        st.warning("The NBA feed is not answering, so some of this is the last copy we saved. Ages are shown above.")
+    shown = {name: item for name, item in items.items() if item.ok}
+    if not shown:
+        return
+    if any(item.recorded for item in shown.values()):
+        st.caption("Source: recorded NBA.com data from December 20, 2026.")
+        return
+    parts = [f"{name} {age_text(item)}{' (saved copy)' if item.stale else ''}" for name, item in shown.items()]
+    st.caption(f"Source: {next(iter(shown.values())).source} · " + " · ".join(parts))
+    if any(item.stale for item in shown.values()):
+        st.warning("The data source is not answering, so some of this is the last copy we saved. Ages are shown above.")
 
 
-def _pick_team(st: Any, profile: Any) -> None:
+def recorded_banner(st: Any, source: DataHub) -> None:
+    if source.recorded:
+        st.warning("Recorded data: real games from the evening of December 20, 2026, replayed for testing. "
+                   "Nothing on this page is live.")
+
+
+def _unavailable(st: Any, item: Sourced, what: str) -> None:
+    if item.loading:
+        st.info(f"Loading {what} for the first time. This can take a few minutes on the free data plan. "
+                "The page updates by itself.")
+    else:
+        st.error(f"We could not load {what}, and there is no saved copy yet. Try again in a minute.")
+
+
+def load_profile(st: Any) -> CompanionProfile:
+    return from_state(st.session_state.get(SESSION_KEY), default_team=st.session_state.get("favorite_team"))
+
+
+def save_profile(st: Any, profile: CompanionProfile) -> None:
+    st.session_state[SESSION_KEY] = profile.to_state()
+
+
+def _pick_team(st: Any, profile: CompanionProfile) -> None:
     order = sorted(teams.TEAMS, key=lambda t: teams.TEAMS[t]["name"])
     chosen = st.selectbox("Your team", order, index=order.index(profile.team), key="companion_team",
                           format_func=lambda t: teams.TEAMS[t]["name"])
     if chosen != profile.team:
         profile.team = chosen
+        save_profile(st, profile)
+
+
+def ai_block(st: Any, task: str, lines: list[str], key: str, *, question: bool = False) -> None:
+    """A button for AI writing. Drawn only when AI is switched on; it never runs by itself."""
+    if not ai.available() or not lines:
+        return
+    asked = ""
+    if question:
+        asked = st.text_input("Ask about this", key=f"{key}_question", max_chars=300,
+                              placeholder="For example: what should I watch for?")
+    if st.button("Ask" if question else "Write it for me", key=f"{key}_button"):
+        try:
+            st.session_state[f"{key}_answer"] = (lines, ai.writer().write(task, lines, st.session_state, asked))
+        except ai.AIUnavailable as exc:
+            st.session_state.pop(f"{key}_answer", None)
+            st.info(str(exc))
+    saved = st.session_state.get(f"{key}_answer")
+    if saved and saved[0] == lines:  # do not show writing about facts that have since changed
+        st.markdown(saved[1])
+        st.caption("Written by AI from the facts on this page.")
+
+
+# --- one game -----------------------------------------------------------------------------------------------
+
+def _box_table(side: dict) -> list[dict]:
+    keep = ("name", "MIN", "PTS", "REB", "AST", "STL", "BLK", "TOV", "FGM", "FGA", "FG3M", "FTM", "PLUS_MINUS")
+    names = {"name": "Player", "FG3M": "3PM", "PLUS_MINUS": "+/-"}
+    return [{names.get(k, k): p[k] for k in keep} for p in side["players"] if p["MIN"]]
+
+
+def standout_lines(side: dict) -> list[str]:
+    """The best individual lines in a finished game, straight from the box score."""
+    played = [p for p in side["players"] if p["MIN"] and p["PTS"] is not None]
+    best = sorted(played, key=lambda p: -(p["PTS"] + 1.2 * p["REB"] + 1.5 * p["AST"] + 3 * (p["STL"] + p["BLK"])))[:3]
+    out = []
+    for p in best:
+        tens = sum(p[k] >= 10 for k in ("PTS", "REB", "AST", "STL", "BLK"))
+        feat = " (triple-double)" if tens >= 3 else " (double-double)" if tens == 2 else ""
+        out.append(f"{p['name']}: {p['PTS']} points, {p['REB']} rebounds, {p['AST']} assists{feat}.")
+    return out
+
+
+def _quarters(st: Any, game: dict) -> None:
+    home, away = game["home"], game["away"]
+    if not home["periods"] or not away["periods"]:
+        return
+    n = max(1, min(game.get("period") or len(home["periods"]), len(home["periods"]), len(away["periods"])))
+    st.dataframe([{"Team": teams.nickname(s["tricode"]),
+                   **{game_story.period_name(i + 1): s["periods"][i] for i in range(n)}, "Total": s["score"]}
+                  for s in (away, home)], hide_index=True, width="stretch")
+
+
+def _chance_chart(st: Any, events: list[dict], expected: float, mine_home: bool, team: str) -> None:
+    track = game_story.probability_track(events, expected)
+    st.markdown(f"**{teams.nickname(team)} chance of winning through the game** ({wp.LABEL})")
+    st.line_chart([{"Minutes played": round(game_story.elapsed(e) / 60, 2),
+                    "Chance (%)": round(100 * (e["home_prob"] if mine_home else 1 - e["home_prob"]), 1)} for e in track],
+                  x="Minutes played", y="Chance (%)", height=220)
+
+
+def _render_game_detail(st: Any, source: DataHub, schedule: list[dict], game: dict, team: str) -> list[str]:
+    """Story and box score of a finished game. Returns its facts, for the AI writer."""
+    told: list[str] = []
+    pbp = source.play_by_play(game["game_id"]) if source.offers("play_by_play") else Sourced(None)
+    box = source.box_score(game["game_id"]) if source.offers("box_score") else Sourced(None)
+    if box.ok:
+        side = box.data["home"] if box.data["home"]["tricode"] == team else box.data["away"]
+        st.markdown(f"#### {teams.nickname(side['tricode'])} standouts")
+        for text in standout_lines(side):
+            told.append(text)
+            st.markdown(f"- {text}")
+    if pbp.ok:
+        events = pbp.data
+        expected = facts.pregame_estimate(schedule, game)["expected_margin"]
+        st.markdown("#### How it was decided")
+        home, away = teams.nickname(game["home"]["tricode"]), teams.nickname(game["away"]["tricode"])
+        high_home, high_away = game_story.largest_leads(events)
+        told.append(f"{briefing.plural(game_story.lead_changes(events), 'lead change')}. Biggest leads: "
+                    f"{home} by {high_home}, {away} by {high_away}.")
+        st.markdown(told[-1])
+        for s in game_story.turning_points(events, expected):
+            a, b = s["start"], s["end"]
+            gained = home if s["swing"] > 0 else away
+            when = (f"{game_story.clock_text(a['period'], a['clock_seconds'])} to "
+                    f"{game_story.clock_text(b['period'], b['clock_seconds'])}")
+            what = (f"{gained} moved it from {away} {a['away']}, {home} {a['home']} to {away} {b['away']}, "
+                    f"{home} {b['home']} ({abs(s['swing']):.0%} swing in our estimate)")
+            told.append(f"{when}: {what}")
+            st.markdown(f"- **{when}**: {what}")
+        runs = sorted(game_story.scoring_runs(events), key=lambda r: -r["points"])[:3]
+        if runs:
+            told.append("Longest unanswered runs: " + "; ".join(
+                f"{home if r['side'] == 'home' else away} {r['points']}-0 "
+                f"({game_story.clock_text(r['period'], r['start'])})" for r in runs) + ".")
+            st.markdown(told[-1])
+        _chance_chart(st, events, expected, game["home"]["tricode"] == team, team)
+    if box.ok:
+        st.markdown("#### Box score")
+        for side in (box.data["home"], box.data["away"]):
+            with st.expander(teams.TEAMS[side["tricode"]]["name"], expanded=side["tricode"] == team):
+                st.dataframe(_box_table(side), hide_index=True, width="stretch")
+    return told
+
+
+# --- My Team Today ------------------------------------------------------------------------------------------
+
+def _load(source: DataHub) -> dict:
+    now = source.now()
+    day = eastern_today(now)
+    season = season_for(day)
+    return {"now": now, "day": day, "season": season, "schedule": source.schedule(season),
+            "standings": source.standings(season), "board": source.scoreboard(day)}
+
+
+def _render_briefing(st: Any, source: DataHub, team: str) -> None:
+    d = _load(source)
+    schedule, standings, board = d["schedule"], d["standings"], d["board"]
+    if not schedule.ok and not board.ok:
+        _unavailable(st, schedule, "the schedule")
+        return
+    games = briefing.merge_board(schedule.data or [], board.data or [])
+    if not schedule.ok:  # today's scores are here first on a slow plan
+        games = [{**g, "date": d["day"], "postponed": g.get("postponed", False)} for g in board.data]
+        _unavailable(st, schedule, "the season so far")
+    last = None
+    if schedule.ok and not facts.results(games, team):
+        before = f"{int(d['season'][:4]) - 1}-{int(d['season'][2:4]):02d}"
+        old = source.schedule(before)
+        last = (before, old.data) if old.ok else None
+    live = next((g for g in games if g["status"] == "live" and facts.involves(g, team)), None)
+    trail = source.trail(live["game_id"]) if live else []
+    brief = briefing.build(team, games, standings.data or [], d["now"], events=trail, last_season=last)
+    st.subheader(brief.headline)
+    if brief.mode == "live" and board.stale:
+        st.warning(f"This score is from {age_text(board)}. The game has moved on since.")
+    if brief.mode == "live":
+        _quarters(st, brief.game)
+    for line in brief.lines:
+        st.markdown(f"- {line.text}")
+    if brief.keys:
+        st.markdown("#### What wins games for them this season")
+        for key in brief.keys:
+            st.markdown(f"- {key}")
+    told = [brief.headline, *(line.text for line in brief.lines), *(f"This season: {k}" for k in brief.keys)]
+    if brief.mode == "postgame" and brief.game:
+        told += _render_game_detail(st, source, games, brief.game, team)
+    ai_block(st, f"Talk a {teams.TEAMS[team]['name']} fan through where things stand.", told, "ai_today", question=True)
+    if any(line.kind == briefing.ESTIMATE for line in brief.lines):
+        st.caption(f"{wp.LABEL}: our own model, from this season's scoring margins, home court, score and clock. "
+                   "It does not know about injuries and is not betting advice.")
+    freshness(st, {"scores": board, "schedule": schedule, "standings": standings})
 
 
 def _player_line(p: dict) -> str:
@@ -49,87 +232,41 @@ def _player_line(p: dict) -> str:
             f"{p['AST'] / gp:.1f} assists in {p['GP']} games{shot}")
 
 
-def _box_table(side: dict) -> list[dict]:
-    keep = ("name", "MIN", "PTS", "REB", "AST", "STL", "BLK", "TOV", "FGM", "FGA", "FG3M", "FTM", "PLUS_MINUS")
-    names = {"name": "Player", "FG3M": "3PM", "PLUS_MINUS": "+/-"}
-    return [{names.get(k, k): p[k] for k in keep} for p in side["players"] if p["MIN"]]
-
-
-def _render_game_detail(st: Any, source: NBAProvider, schedule: list[dict], game: dict, team: str) -> None:
-    pbp, box = source.play_by_play(game["game_id"]), source.box_score(game["game_id"])
-    if not pbp.ok and not box.ok:
-        st.caption("The box score and play-by-play for this game are not available from the feed yet.")
+def _render_players(st: Any, source: DataHub, profile: CompanionProfile) -> None:
+    totals = source.player_totals(season_for(eastern_today(source.now())))
+    if not totals.ok:
+        st.caption("Player statistics are not available right now.")
         return
-    if pbp.ok:
-        events = pbp.data
-        expected = facts.pregame_estimate(schedule, game)["expected_margin"]
-        st.markdown("#### How it was decided")
-        home, away = teams.nickname(game["home"]["tricode"]), teams.nickname(game["away"]["tricode"])
-        high_home, high_away = game_story.largest_leads(events)
-        st.markdown(f"{briefing.plural(game_story.lead_changes(events), 'lead change')}. Biggest leads: "
-                    f"{home} by {high_home}, {away} by {high_away}.")
-        for s in game_story.turning_points(events, expected):
-            a, b = s["start"], s["end"]
-            gained = home if s["swing"] > 0 else away
-            st.markdown(
-                f"- **{game_story.clock_text(a['period'], a['clock_seconds'])} to "
-                f"{game_story.clock_text(b['period'], b['clock_seconds'])}**: {gained} moved it from "
-                f"{away} {a['away']}, {home} {a['home']} to {away} {b['away']}, {home} {b['home']} "
-                f"({abs(s['swing']):.0%} swing in our estimate)")
-        runs = sorted(game_story.scoring_runs(events), key=lambda r: -r["points"])[:3]
-        if runs:
-            st.markdown("Longest unanswered runs: " + "; ".join(
-                f"{home if r['side'] == 'home' else away} {r['points']}-0 "
-                f"({game_story.clock_text(r['period'], r['start'])})" for r in runs) + ".")
-        track = game_story.probability_track(events, expected)
-        mine = game["home"]["tricode"] == team
-        st.markdown(f"**{teams.nickname(team)} chance of winning through the game** ({wp.LABEL})")
-        st.line_chart(
-            [{"Minutes played": round((2880 - wp.seconds_remaining(e["period"], e["clock_seconds"])) / 60
-                                      + max(0, e["period"] - 4) * 5, 2),
-              "Chance (%)": round(100 * (e["home_prob"] if mine else 1 - e["home_prob"]), 1)} for e in track],
-            x="Minutes played", y="Chance (%)", height=220)
-    if box.ok:
-        st.markdown("#### Box score")
-        for side in (box.data["home"], box.data["away"]):
-            with st.expander(teams.TEAMS[side["tricode"]]["name"], expanded=side["tricode"] == team):
-                st.dataframe(_box_table(side), hide_index=True, width="stretch")
+    by_id = {p["player_id"]: p for p in totals.data}
+    order = sorted(by_id, key=lambda i: (by_id[i]["team"] != profile.team, -by_id[i]["PTS"]))
+    chosen = st.multiselect(
+        "Follow up to five players", order, default=[p for p in profile.players if p in by_id],
+        max_selections=MAX_PLAYERS, key="companion_players",
+        format_func=lambda i: f"{by_id[i]['name']} ({by_id[i]['team']})")
+    if chosen != profile.players:
+        profile.players = chosen
+        save_profile(st, profile)
+    for pid in chosen:
+        st.markdown(f"- {_player_line(by_id[pid])}")
+    freshness(st, {"player stats": totals})
 
 
-def _render_briefing(st: Any, source: NBAProvider, team: str) -> None:
-    now = datetime.now(timezone.utc)
-    day = eastern_today(now)
-    season = season_for(day)
-    schedule, standings, board = source.schedule(season), source.standings(season), source.scoreboard(day)
-    if not schedule.ok:
-        st.error("We could not load the NBA schedule, and there is no saved copy yet. Try again in a minute.")
-        return
-    games = briefing.merge_board(schedule.data, board.data or [])
-    brief = briefing.build(team, games, standings.data or [], now)
-    st.subheader(brief.headline)
-    if brief.mode == "live" and board.stale:
-        st.warning(f"This score is {age_text(board)}. It may be behind the game.")
-    for line in brief.lines:
-        st.markdown(f"- {line.text}")
-    if brief.keys:
-        st.markdown("#### What wins games for them this season")
-        for key in brief.keys:
-            st.markdown(f"- {key}")
-    if brief.mode == "postgame" and brief.game:
-        _render_game_detail(st, source, games, brief.game, team)
-    if any(line.kind == briefing.ESTIMATE for line in brief.lines):
-        st.caption(f"{wp.LABEL}: our own model, from this season's scoring margins, home court, score and clock. "
-                   "It does not know about injuries and is not betting advice.")
-    freshness(st, {"scores": board, "schedule": schedule, "standings": standings})
+def _render_legacy_watch(st: Any, source: DataHub, team: str) -> None:
+    calls: list[dict] = []
+    for playoffs in (False, True):
+        table = source.franchise(team, playoffs=playoffs)
+        if table.ok:
+            calls += legacy.close_calls(table.data, playoffs)
+    if calls:
+        st.subheader("Legacy watch")
+        for c in sorted(calls, key=lambda c: c["games"])[:5]:
+            st.markdown(f"- {c['text']}")
 
 
-def render_team_today(st: Any, *, provider: NBAProvider | None = None, network: bool = True) -> None:
-    st.title("My Team Today")
-    if not network:
-        st.info("Lite mode is on, so live data is off. Turn it off in the sidebar to load your briefing.")
-        return
-    source = provider or default_provider()
-    profile = from_state(st.session_state.get(SESSION_KEY), default_team=st.session_state.get("favorite_team"))
+def render_team_today(st: Any, source: DataHub) -> None:
+    st.title(TODAY)
+    recorded_banner(st, source)
+    profile = load_profile(st)
     _pick_team(st, profile)
 
     @st.fragment(run_every=LIVE_REFRESH_SECONDS)
@@ -137,60 +274,176 @@ def render_team_today(st: Any, *, provider: NBAProvider | None = None, network: 
         _render_briefing(st, source, profile.team)
 
     live_block()
-
-    st.divider()
-    st.subheader("Your players")
-    totals = source.player_totals(season_for(eastern_today()))
-    if totals.ok:
-        by_id = {p["player_id"]: p for p in totals.data}
-        order = sorted(by_id, key=lambda i: (by_id[i]["team"] != profile.team, -by_id[i]["PTS"]))
-        profile.players = st.multiselect(
-            "Follow up to five players", order, default=[p for p in profile.players if p in by_id],
-            max_selections=MAX_PLAYERS, key="companion_players",
-            format_func=lambda i: f"{by_id[i]['name']} ({by_id[i]['team']})")
-        for pid in profile.players:
-            st.markdown(f"- {_player_line(by_id[pid])}")
-        freshness(st, {"player stats": totals})
-    else:
-        st.caption("Player stats are not available right now.")
-    st.session_state[SESSION_KEY] = profile.to_state()
+    if source.offers("franchise"):
+        _render_legacy_watch(st, source, profile.team)
+    if source.offers("player_totals"):
+        st.divider()
+        st.subheader("Your players")
+        _render_players(st, source, profile)
+    save_profile(st, profile)
 
 
-def render_franchise_climb(st: Any, team_name: str, *, provider: NBAProvider | None = None) -> None:
-    """Official franchise totals: rank, who is next, and how far away."""
+# --- Live Game Center ---------------------------------------------------------------------------------------
+
+def _game_label(g: dict, team: str) -> str:
+    away, home = teams.nickname(g["away"]["tricode"]), teams.nickname(g["home"]["tricode"])
+    star = "★ " if facts.involves(g, team) else ""
+    if g["status"] == "scheduled":
+        return f"{star}{away} at {home}, {briefing.tip_text(g) if g['tip_utc'] else g['status_text']}"
+    clock = "Final" if g["status"] == "final" else (
+        game_story.clock_text(g["period"], g["clock_seconds"]) if g["clock_seconds"] else g["status_text"])
+    return f"{star}{away} {g['away']['score']}, {home} {g['home']['score']} ({clock})"
+
+
+def _render_board(st: Any, source: DataHub, team: str) -> None:
+    d = _load(source)
+    board, schedule = d["board"], d["schedule"]
+    if not board.ok:
+        _unavailable(st, board, "today's scores")
+        return
+    known = [g for g in board.data if g["home"]["tricode"] in teams.TEAMS and g["away"]["tricode"] in teams.TEAMS]
+    if not known:
+        st.info("There are no NBA games today.")
+        freshness(st, {"scores": board})
+        return
+    order = {"live": 0, "scheduled": 1, "final": 2}
+    known.sort(key=lambda g: (not facts.involves(g, team), order[g["status"]], g["game_id"]))
+    by_id = {g["game_id"]: g for g in known}
+    chosen = st.selectbox("Game", list(by_id), key="live_center_game", format_func=lambda i: _game_label(by_id[i], team))
+    if board.stale:
+        st.warning(f"These scores are from {age_text(board)}. Games in progress have moved on since.")
+    games = briefing.merge_board(schedule.data or [], board.data)
+    game = next((g for g in games if g["game_id"] == chosen), {"date": d["day"], "postponed": False, **by_id[chosen]})
+    side = team if facts.involves(game, team) else game["home"]["tricode"]
+    brief = briefing.build(side, games or [game], d["standings"].data or [], d["now"],
+                           events=source.trail(chosen), focus=game)
+    st.subheader(brief.headline)
+    _quarters(st, game)
+    for line in brief.lines:
+        st.markdown(f"- {line.text}")
+    told = [brief.headline, *(line.text for line in brief.lines)]
+    trail = source.trail(chosen)
+    if game["status"] == "live" and len(trail) >= 4:
+        _chance_chart(st, trail, facts.pregame_estimate(games, game)["expected_margin"],
+                      game["home"]["tricode"] == side, side)
+        st.caption("Drawn from the scores we have seen while someone was watching, so parts of the game can be missing.")
+    if game["status"] == "final":
+        told += _render_game_detail(st, source, games, game, side)
+    ai_block(st, f"Explain this game to a {teams.TEAMS[side]['name']} fan.", told, "ai_live", question=True)
+    if any(line.kind == briefing.ESTIMATE for line in brief.lines):
+        st.caption(f"{wp.LABEL}: our own model. It does not know about injuries and is not betting advice.")
+    freshness(st, {"scores": board, "schedule": schedule})
+    with st.expander("All of today's games", expanded=False):
+        for g in known:
+            st.markdown(f"- {_game_label(g, team)}")
+
+
+def render_live_center(st: Any, source: DataHub) -> None:
+    st.title(LIVE)
+    recorded_banner(st, source)
+    team = load_profile(st).team
+
+    @st.fragment(run_every=LIVE_REFRESH_SECONDS)
+    def board_block() -> None:
+        _render_board(st, source, team)
+
+    board_block()
+
+
+# --- Standings ----------------------------------------------------------------------------------------------
+
+def render_standings(st: Any, source: DataHub) -> None:
+    st.title(STANDINGS)
+    recorded_banner(st, source)
+    team = load_profile(st).team
+    table = _load(source)["standings"]
+    if not table.ok:
+        _unavailable(st, table, "the standings")
+        return
+    mine = teams.TEAMS[team]["conference"]
+    outlook = facts.conference_outlook(table.data, team)
+    if outlook:
+        r = outlook["row"]
+        st.markdown(f"**{teams.TEAMS[team]['name']}**: {r['wins']}-{r['losses']}, No. {r['rank']} in the {mine}, "
+                    f"{r['last10']} in the last 10, {r['road']} on the road.")
+    for conference in (mine, "West" if mine == "East" else "East"):
+        st.markdown(f"#### {conference}")
+        st.dataframe([{"": "★" if r["tricode"] == team else "", "Seed": r["rank"],
+                       "Team": teams.TEAMS[r["tricode"]]["name"], "W": r["wins"], "L": r["losses"],
+                       "GB": f"{r['games_back']:g}" if r["games_back"] else "", "Last 10": r["last10"],
+                       "Streak": r["streak"], "Margin": r["point_diff"]}
+                      for r in table.data if r["conference"] == conference], hide_index=True, width="stretch", height=562)
+    st.caption("Seeds 1 to 6 go straight to the playoffs. Seeds 7 to 10 go to the play-in.")
+    if table.data[0].get("estimated_order"):
+        st.caption("Worked out from game results. Tied teams can be in a different order in the official table.")
+    freshness(st, {"standings": table})
+
+
+# --- Legacy Tracker -----------------------------------------------------------------------------------------
+
+def render_legacy(st: Any, source: DataHub) -> None:
+    st.title(LEGACY)
+    recorded_banner(st, source)
+    profile = load_profile(st)
+    _pick_team(st, profile)
+    render_franchise_climb(st, profile.team, provider=source)
+
+
+def render_franchise_climb(st: Any, team_name: str, *, provider: DataHub | None = None) -> None:
+    """Official franchise totals: rank, who is next, how far away, and a head-to-head with any past player."""
     team = teams.resolve(team_name)
     if not team:
         return
     source = provider or default_provider()
     st.markdown("### Official franchise rankings")
+    if not source.offers("franchise"):
+        st.info("The current data source does not include franchise history.")
+        return
     left, right = st.columns(2)
     when = left.radio("Games", ("Playoffs", "Regular season"), horizontal=True, key="climb_when")
     stat = right.selectbox("Statistic", [s for s in legacy.STATS if s != "GP"], key="climb_stat",
                            format_func=lambda s: legacy.STATS[s].capitalize())
-    table = source.franchise(team["id"], playoffs=when == "Playoffs")
+    table = source.franchise(team["tricode"], playoffs=when == "Playoffs")
     if not table.ok:
-        st.caption("Official franchise totals are not available right now.")
+        st.caption("Official franchise totals are not available for this team right now.")
         return
     board = legacy.leaderboard(table.data, stat)
     active = [r for r in board if r["active"] and r["total"]]
     if active:
-        ids = [r["player_id"] for r in active]
         names = {r["player_id"]: r["name"] for r in active}
-        pid = st.selectbox("Current player", ids, key=f"climb_player_{team['tricode']}", format_func=names.get)
+        pid = st.selectbox("Current player", list(names), key=f"climb_player_{team['tricode']}", format_func=names.get)
         me = legacy.climb(table.data, pid, stat)
         c1, c2, c3 = st.columns(3)
         c1.metric("Franchise rank", f"No. {me['rank']}")
         c2.metric(legacy.STATS[stat].capitalize(), f"{me['total']:,}", f"{me['per_game']:.1f} per game",
                   delta_color="off", delta_arrow="off")
         c3.metric("Share of the record", f"{me['share_of_record']:.0%}")
+        lines = [f"{me['name']} is No. {me['rank']} in franchise {when.lower()} {legacy.STATS[stat]} with "
+                 f"{me['total']:,} in {me['games']} games."]
         for t in me["next"]:
-            away = f", about {briefing.plural(t['games_away'], 'game')} at his pace" if t["games_away"] else ""
-            st.markdown(f"- {t['needed']:,} more to pass **{t['name']}** ({t['total']:,}, No. {t['rank']}){away}")
+            away = f", about {briefing.plural(t['games_away'], 'game')} at their usual pace" if t["games_away"] else ""
+            lines.append(f"{t['needed']:,} more to pass {t['name']} ({t['total']:,}, No. {t['rank']}){away}")
         if not me["next"]:
-            st.markdown(f"- {me['name']} holds the franchise record.")
+            lines.append(f"{me['name']} holds the franchise record.")
+        for text in lines[1:]:
+            st.markdown(f"- {text}")
+        past = {r["player_id"]: r["name"] for r in legacy.leaderboard(table.data, "PTS")[:40] if r["player_id"] != pid}
+        other = st.selectbox("Compare with", list(past), key=f"climb_versus_{team['tricode']}", format_func=past.get)
+        rows = legacy.compare(table.data, pid, other)
+        st.dataframe(rows, hide_index=True, width="stretch")
+        ai_block(st, f"Put {me['name']}'s place in {team['name']} history in perspective. Say clearly that rankings "
+                 "are facts and greatness is a matter of opinion.",
+                 lines + ["; ".join(f"{k}: {v}" for k, v in r.items() if v is not None) for r in rows], "ai_legacy")
+    st.markdown(f"#### All-time {when.lower()} leaders")
     st.dataframe([{"Rank": r["rank"], "Player": r["name"], legacy.STATS[stat].capitalize(): r["total"],
                    "Games": r["games"], "Current": "Yes" if r["active"] else ""} for r in board[:15]],
                  hide_index=True, width="stretch")
     if since := legacy.RECORDED_SINCE.get(stat):
         st.caption(f"The league began recording {legacy.STATS[stat]} in {since}, so earlier players are missing.")
     freshness(st, {"franchise totals": table})
+
+
+def render_page(st: Any, page: str, *, provider: DataHub | None = None) -> None:
+    source = provider or default_provider()
+    {TODAY: render_team_today, LIVE: render_live_center, STANDINGS: render_standings, LEGACY: render_legacy}[page](
+        st, source)

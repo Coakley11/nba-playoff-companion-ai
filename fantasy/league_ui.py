@@ -1,0 +1,530 @@
+"""Private leagues: create, join, draft together, and play the season."""
+
+from __future__ import annotations
+
+import time
+from datetime import date
+from typing import Any
+
+from fantasy import ami, backend, rooms, season
+from fantasy import draft as dr
+from fantasy import league as lg
+from fantasy.rules import CATEGORIES, POINTS, Settings
+from fantasy.scoring import category_value
+from fantasy.store import Conflict, Store, create, leagues_for, update
+from fantasy.strategy import STRATEGIES, choices
+from fantasy.trades import evaluate
+from fantasy.valuation import build_pool
+from hoops_core.provider import DataHub
+from hoops_core.season import eastern_today, season_for
+
+CURRENT = "fantasy_league_id"
+NOTE = "fantasy_note"
+SCORING = {CATEGORIES: "Nine categories", POINTS: "Points"}
+_SAFE = (lg.LeagueError, dr.DraftError, Conflict)
+
+
+class Screen:
+    """What every league screen needs, loaded once per run."""
+
+    def __init__(self, st: Any, source: DataHub, store: Store, visitor: backend.Visitor, totals: list[dict]) -> None:
+        self.st, self.source, self.store, self.visitor, self.totals = st, source, store, visitor, totals
+        self.today = eastern_today(source.now())
+        self._pools: dict[str, list[dict]] = {}
+
+    def pool(self, league: dict) -> list[dict]:
+        if league["id"] not in self._pools:
+            self._pools[league["id"]] = build_pool(self.totals, Settings.from_state(league["settings"]),
+                                                   teams=len(league["teams"]), min_games=1)
+        return self._pools[league["id"]]
+
+    def players(self, league: dict) -> dict[str, dict]:
+        return {p["id"]: p for p in self.pool(league)}
+
+    def do(self, league_id: str, change: Any, done: str = "") -> bool:
+        """Run one league change and show the outcome after the page redraws."""
+        try:
+            update(self.store, "league", league_id, change)
+        except _SAFE as exc:
+            self.st.session_state[NOTE] = ("error", str(exc))
+            return False
+        if done:
+            self.st.session_state[NOTE] = ("success", done)
+        return True
+
+    def lines(self, start: date, end: date) -> list[dict] | None:
+        """Every player's games between two days, or None if they are not complete yet."""
+        item = self.source.player_games(season_for(start), start, end)
+        if not item.ok:
+            return None
+        if not item.recorded:
+            complete = time.mktime(end.timetuple()) + 36 * 3600  # late games and corrections are in by then
+            if (item.fetched_at or 0) < complete:
+                return None
+        return item.data
+
+
+def plain(text: str) -> str:
+    """Show what people typed as text, never as formatting or links."""
+    return "".join("\\" + ch if ch in "\\`*_{}[]()#+-.!|<>$~:" else ch for ch in str(text))
+
+
+def _name(players: dict, pid: str) -> str:
+    p = players.get(pid)
+    return f"{p['name']} ({'/'.join(p['positions']) or '?'}, {p['team']})" if p else "Unknown player"
+
+
+def _show_note(st: Any) -> None:
+    kind, text = st.session_state.pop(NOTE, (None, None))
+    if kind:
+        getattr(st, kind)(text)
+
+
+def render_leagues(st: Any, source: DataHub, totals: list[dict]) -> None:
+    try:
+        store = backend.store()
+        visitor = backend.visitor(st)
+    except backend.Closed as exc:
+        st.info(str(exc))
+        return
+    s = Screen(st, source, store, visitor, totals)
+    _show_note(st)
+    try:
+        mine = leagues_for(store, visitor.id)
+    except Exception:  # database unreachable: say so rather than break the page
+        st.error("We could not reach your leagues. Please try again in a minute.")
+        return
+    ids = {g["id"]: g for g in mine}
+    if ids:
+        if st.session_state.get(CURRENT) not in ids:
+            st.session_state[CURRENT] = next(iter(ids))
+        chosen = st.selectbox("League", list(ids), key=CURRENT, format_func=lambda i: ids[i]["name"])
+        _league(s, ids[chosen])
+        st.divider()
+    with st.expander("Create or join a league", expanded=not ids):
+        _create(s)
+        _join(s)
+
+
+def _create(s: Screen) -> None:
+    with s.st.form("league_create"):
+        s.st.markdown("**Create a league**")
+        name = s.st.text_input("League name", max_chars=40)
+        team = s.st.text_input("Your team name", max_chars=40, key="create_team")
+        a, b, c = s.st.columns(3)
+        size = a.selectbox("Teams", (2, 4, 6, 8, 10, 12), index=3)
+        mode = b.selectbox("Scoring", list(SCORING), format_func=SCORING.get)
+        clock = c.selectbox("Seconds per pick", (30, 60, 90, 120), index=1)
+        sent = s.st.form_submit_button("Create league")
+    if not sent:
+        return
+    try:
+        settings = Settings(scoring=mode, pick_seconds=clock, playoff_teams=2 if size < 6 else 4)
+        doc = lg.create(name, s.visitor.id, s.visitor.name, team, settings, size, time.time())
+        create(s.store, "league", doc["id"], doc)
+    except _SAFE as exc:
+        s.st.error(str(exc))
+        return
+    s.st.session_state.pop(CURRENT, None)
+    s.st.session_state[NOTE] = ("success", f"{doc['name']} is ready. Invite managers with code {doc['code']}.")
+    s.st.rerun()
+
+
+def _join(s: Screen) -> None:
+    with s.st.form("league_join"):
+        s.st.markdown("**Join a league**")
+        code = s.st.text_input("Invitation code", max_chars=12)
+        team = s.st.text_input("Your team name", max_chars=40, key="join_team")
+        sent = s.st.form_submit_button("Join league")
+    if not sent:
+        return
+    code = code.strip().upper()
+    found = s.store.by_code(code) if code else None
+    if not found:
+        s.st.error("That invitation code is not valid.")
+        return
+    if s.do(found["id"], lambda d: lg.join(d, s.visitor.id, s.visitor.name, team, code, time.time()),
+            f"You are in {found['name']}."):
+        s.st.session_state.pop(CURRENT, None)
+    s.st.rerun()
+
+
+def _league(s: Screen, g: dict) -> None:
+    if g["status"] == lg.FORMING:
+        _lobby(s, g)
+    elif g["status"] == lg.DRAFTING:
+        _draft_room(s, g)
+    else:
+        _season(s, _bring_up_to_date(s, g))
+
+
+# --- before the season --------------------------------------------------------------------------------------
+
+def _lobby(s: Screen, g: dict) -> None:
+    st, boss = s.st, g["commissioner"] == s.visitor.id
+    st.markdown(f"**{plain(g['name'])}**: {len(g['teams'])} of {g['size']} teams, "
+                f"{SCORING[g['settings']['scoring']].lower()}, {g['settings']['pick_seconds']} seconds a pick, "
+                f"top {g['settings']['playoff_teams']} make the playoffs.")
+    st.dataframe([{"Team": g["teams"][m["team"]]["name"], "Manager": m["name"],
+                   "": "Commissioner" if u == g["commissioner"] else ""} for u, m in g["members"].items()],
+                 hide_index=True, width="stretch")
+    if not boss:
+        st.caption("The commissioner opens the draft room when everyone is in.")
+        a, b = st.columns(2)
+        if a.button("Check for updates", key="league_refresh"):
+            st.rerun()
+        if b.button("Leave league", key="league_leave"):
+            s.do(g["id"], lambda d: lg.remove_member(d, s.visitor.id, s.visitor.id, time.time()), "You left the league.")
+            st.rerun()
+        return
+    st.markdown(f"Invitation code: **{g['code']}**")
+    a, b, c = st.columns(3)
+    if a.button("Open the draft room", type="primary", key="league_open_room"):
+        try:
+            rooms.open_room(s.store, g["id"], s.visitor.id, s.pool(g))
+        except _SAFE as exc:
+            st.session_state[NOTE] = ("error", str(exc))
+        st.rerun()
+    if b.button("Check for new teams", key="league_refresh"):
+        st.rerun()
+    if c.button("New invitation code", key="league_new_code"):
+        s.do(g["id"], lambda d: lg.new_code(d, s.visitor.id), "The old code no longer works.")
+        st.rerun()
+
+
+def _room_action(s: Screen, league_id: str, change: Any) -> None:
+    try:
+        rooms.act(s.store, league_id, change)
+    except _SAFE as exc:
+        s.st.session_state[NOTE] = ("error", str(exc))
+
+
+def _maybe_finish(s: Screen, g: dict) -> None:
+    schedule = s.source.schedule(season_for(s.today))
+    days = [x["date"] for x in schedule.data or [] if x["type"] == "regular"]
+    if not days:
+        s.st.session_state[NOTE] = (
+            "error", "The draft is complete, but the season calendar is not available yet. This page will try again.")
+        return
+    try:
+        if rooms.finish(s.store, g["id"], s.today, max(days), time.time()):
+            s.st.session_state[NOTE] = ("success", "The draft is complete. Good luck this season!")
+    except _SAFE as exc:
+        s.st.session_state[NOTE] = ("error", str(exc))
+
+
+def _draft_room(s: Screen, g: dict) -> None:
+    st, boss, team = s.st, g["commissioner"] == s.visitor.id, g["members"][s.visitor.id]["team"]
+    draft = rooms.poll(s.store, g["id"], time.time())
+    if not draft:
+        st.error("The draft room could not be opened. The commissioner can close it and try again.")
+        if boss and st.button("Close the draft room", key="room_close_broken"):
+            s.do(g["id"], lambda d: lg.cancel_drafting(d, s.visitor.id))
+            st.rerun()
+        return
+    st.markdown(f"### {plain(g['name'])} draft")
+    if draft["status"] == dr.COMPLETE:
+        _maybe_finish(s, g)
+        if st.button("Go to the season", type="primary", key="room_done"):
+            st.rerun()
+        _show_note(st)
+        _boards(s, draft, team)
+        return
+    if draft["status"] == dr.WAITING:
+        st.markdown("Draft order: " + ", ".join(f"{i}. {plain(t['name'])}" for i, t in enumerate(draft["teams"], 1)))
+        if boss:
+            a, b = st.columns(2)
+            if a.button("Start the draft", type="primary", key="room_start"):
+                _room_action(s, g["id"], lambda d: dr.start(d, time.time()))
+                st.rerun()
+            if b.button("Close the draft room", key="room_close"):
+                s.do(g["id"], lambda d: lg.cancel_drafting(d, s.visitor.id), "The draft room is closed.")
+                st.rerun()
+
+    seen = draft["revision"]
+
+    @st.fragment(run_every=2)
+    def clock() -> None:
+        now = time.time()
+        live = rooms.poll(s.store, g["id"], now)
+        if live is None or live["revision"] != seen:
+            st.rerun()  # something changed: redraw the whole room
+        if live["status"] == dr.WAITING:
+            st.caption("Waiting for the commissioner to start.")
+        elif live["status"] == dr.PAUSED:
+            st.metric("Draft paused", f"{int(live['left'])}s left")
+        elif live["status"] == dr.LIVE:
+            on, number = dr.on_clock(live), len(live["picks"]) + 1
+            who = "you are on the clock" if on["id"] == team else f"{on['name']} on the clock"
+            st.metric(f"Round {(number - 1) // len(live['teams']) + 1}, pick {number}: {who}",
+                      f"{int(dr.seconds_left(live, now) or 0)}s")
+
+    clock()
+    if draft["status"] == dr.WAITING:
+        return
+    if boss:
+        a, b, _ = st.columns([1, 1, 3])
+        if draft["status"] == dr.LIVE and a.button("Pause", key="room_pause"):
+            _room_action(s, g["id"], lambda d: dr.pause(d, time.time()))
+            st.rerun()
+        if draft["status"] == dr.PAUSED and a.button("Resume", type="primary", key="room_resume"):
+            _room_action(s, g["id"], lambda d: dr.resume(d, time.time()))
+            st.rerun()
+        if draft["picks"] and b.button("Take back last pick", key="room_undo"):
+            _room_action(s, g["id"], lambda d: dr.undo(d, time.time()))
+            st.rerun()
+    _my_draft(s, g, draft, team)
+    _boards(s, draft, team)
+
+
+def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
+    st, settings, number = s.st, Settings.from_state(draft["settings"]), len(draft["picks"]) + 1
+    my_turn = draft["status"] == dr.LIVE and dr.on_clock(draft)["id"] == team
+
+    def take(pid: str) -> None:
+        _room_action(s, g["id"], lambda d: dr.pick(d, team, pid, number, time.time()))
+
+    a, b = st.columns(2, vertical_alignment="bottom")
+    plans = choices(settings)
+    current = draft["strategies"].get(team, "balanced")
+    plan = a.selectbox("Your strategy (private)", plans, index=plans.index(current), key="room_strategy",
+                       format_func=lambda k: STRATEGIES[k]["name"])
+    if plan != current:
+        _room_action(s, g["id"], lambda d: dr.set_strategy(d, team, plan))
+        st.rerun()
+    away = next(t["auto"] for t in draft["teams"] if t["id"] == team)
+    if b.toggle("Draft for me", value=away, key=f"room_auto_{away}") != away:
+        _room_action(s, g["id"], lambda d: dr.set_auto(d, team, not away))
+        st.rerun()
+    st.caption(STRATEGIES[plan]["about"])
+    st.markdown("#### Draft coach")
+    for r in dr.recommend(draft, team):
+        p = r["player"]
+        x, y = st.columns([5, 1])
+        x.markdown(f"**{p['name']}** ({p['team']}, {'/'.join(p['positions']) or 'position unknown'}): "
+                   + "; ".join(r["reasons"]))
+        y.button("Draft", key=f"room_pick_{number}_{p['id']}", on_click=take, args=(p["id"],), disabled=not my_turn)
+    free = [p for p in dr.available(draft) if dr.can_add(draft, team, p)]
+    names = {p["id"]: f"{p['rank']}. {p['name']} ({'/'.join(p['positions']) or '?'})" for p in free}
+    if not names:
+        return
+    x, y = st.columns([5, 1], vertical_alignment="bottom")
+    other = x.selectbox("Or choose anyone", list(names), format_func=names.get, key=f"room_any_{number}")
+    y.button("Draft", key="room_pick_any", on_click=take, args=(other,), disabled=not my_turn)
+    saved = [q for q in draft["queues"][team] if q in names]
+    queue = st.multiselect("Your private queue: drafted in this order if your clock runs out", list(names),
+                           default=saved, format_func=names.get, key=f"room_queue_{number}")
+    if queue != saved:
+        _room_action(s, g["id"], lambda d: dr.set_queue(d, team, queue))
+        st.rerun()
+
+
+def _boards(s: Screen, draft: dict, team: str) -> None:
+    players = {p["id"]: p for p in draft["pool"]}
+    teams = {t["id"]: t["name"] for t in draft["teams"]}
+    a, b = s.st.columns(2)
+    a.markdown("#### Your roster")
+    a.dataframe([{"Player": p["name"], "Pos": "/".join(p["positions"]), "Value": round(p["value"], 1)}
+                 for p in dr.roster(draft, team)], hide_index=True, width="stretch")
+    b.markdown("#### Picks")
+    b.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": players[p["player_id"]]["name"],
+                  "How": {"manual": "", "queue": "From queue", "auto": "Automatic"}[p["source"]]}
+                 for p in reversed(draft["picks"])], hide_index=True, width="stretch")
+
+
+# --- during the season --------------------------------------------------------------------------------------
+
+def _bring_up_to_date(s: Screen, g: dict) -> dict:
+    """Waivers, lineup locks and finished weeks, done by whoever visits first."""
+    now = time.time()
+    if not season.due(g, s.today, now):
+        return g
+    players = s.players(g)
+
+    class Same(Exception):
+        pass
+
+    def change(d: dict) -> None:
+        if not season.tick(d, s.today, players, s.lines, now):
+            raise Same
+
+    try:
+        doc, _ = update(s.store, "league", g["id"], change)
+        return lg.view_for(doc, s.visitor.id)
+    except (Same, Conflict):
+        return g
+
+
+def _season(s: Screen, g: dict) -> None:
+    st = s.st
+    if g["champion"]:
+        st.success(f"{plain(g['teams'][g['champion']]['name'])} won {plain(g['name'])}.")
+    if not s.source.offers("player_games"):
+        st.warning("The current data source has no player game statistics, so weeks cannot be scored yet.")
+    tabs = st.tabs(["Matchup", "My team", "Free agents", "Trades", "Standings", "Talk", "News"])
+    for tab, draw in zip(tabs, (_matchup, _my_team, _free_agents, _trades, _table, _talk, _news)):
+        with tab:
+            draw(s, g)
+
+
+def _matchup(s: Screen, g: dict) -> None:
+    st, week = s.st, season.current_week(g, s.today)
+    team = g["members"][s.visitor.id]["team"]
+    if week == 0:
+        first = date.fromisoformat(g["start"])
+        st.markdown(f"Week 1 starts Monday, {first:%B} {first.day}.")
+        week = 1
+    pair = next((p for p in season.pairs(g, week) if team in p), None)
+    if not pair:
+        st.markdown("You do not have a matchup this week.")
+        return
+    a, b = team, pair[1] if pair[0] == team else pair[0]
+    st.markdown(f"**Week {week}: {plain(g['teams'][a]['name'])} against {plain(g['teams'][b]['name'])}**")
+    if str(week) not in g["locked"]:
+        return
+    start, end = season.bounds(g, week)
+    item = s.source.player_games(season_for(start), start, end)
+    if not item.ok:
+        st.caption("This week's player statistics are not available yet.")
+        return
+    m = season.score_pair(g, week, a, b, item.data)
+    x, y = st.columns(2)
+    x.metric(g["teams"][a]["name"], f"{m['a_score']:g}")
+    y.metric(g["teams"][b]["name"], f"{m['b_score']:g}")
+    if m["categories"]:
+        def shown(totals: dict, c: str) -> str:
+            v = category_value(totals, c)
+            return "" if v is None else f"{v:.1%}" if c.endswith("PCT") else f"{v:g}"
+
+        st.dataframe([{"Category": ami.LABELS[c][0].upper() + ami.LABELS[c][1:], "You": shown(m["a_totals"], c),
+                       "Them": shown(m["b_totals"], c),
+                       "Ahead": {"a": "You", "b": "Them"}.get(m["categories"]["winners"].get(c), "Level")}
+                      for c in g["settings"]["categories"]], hide_index=True, width="stretch")
+    st.caption("Provisional until the week is over.")
+
+
+def _my_team(s: Screen, g: dict) -> None:
+    st, team, players = s.st, g["members"][s.visitor.id]["team"], s.players(g)
+    roster = g["rosters"][team]
+    now_starting = season.starters(g, team, players)
+    spots = len(season.starter_slots(Settings.from_state(g["settings"])))
+    chosen = st.multiselect(f"Starters for next week ({spots} spots)", roster, default=now_starting,
+                            format_func=lambda p: _name(players, p), key=f"lineup_{g['id']}_{g['revision']}")
+    if st.button("Save lineup", key="lineup_save"):
+        s.do(g["id"], lambda d: season.set_lineup(d, s.visitor.id, chosen, players), "Lineup saved.")
+        st.rerun()
+    st.caption("Lineups lock on Monday. Empty spots are filled with your best eligible bench players.")
+    st.dataframe([{"Player": _name(players, p), "Starting": "Yes" if p in now_starting else "",
+                   "Value": round(players[p]["value"], 1) if p in players else None} for p in roster],
+                 hide_index=True, width="stretch")
+
+
+def _free_agents(s: Screen, g: dict) -> None:
+    st, team, players = s.st, g["members"][s.visitor.id]["team"], s.players(g)
+    taken = {p for r in g["rosters"].values() for p in r}
+    free = [p["id"] for p in s.pool(g) if p["id"] not in taken][:150]
+    held = {p for p, until in g["waived"].items() if until > time.time()}
+    a, b = st.columns(2)
+
+    def add_label(p: str) -> str:
+        return (_name(players, p) + (" (on waivers)" if p in held else "")) if p else "Nobody"
+
+    add = a.selectbox("Add", ["", *free], key=f"fa_add_{g['revision']}", format_func=add_label)
+    drop = b.selectbox("Drop", ["", *g["rosters"][team]], key=f"fa_drop_{g['revision']}",
+                       format_func=lambda p: _name(players, p) if p else "Nobody")
+    if st.button("Put in a claim" if add in held else "Make the move", key="fa_go"):
+        if add in held:
+            s.do(g["id"], lambda d: lg.claim(d, s.visitor.id, add, drop or None, time.time()), "Claim saved.")
+        else:
+            s.do(g["id"], lambda d: lg.add_drop(d, s.visitor.id, add or None, drop or None, players, time.time()), "Done.")
+        st.rerun()
+    for c in g["claims"]:
+        x, y = st.columns([4, 1])
+        x.markdown(f"Claim: {_name(players, c['add'])}" + (f", dropping {_name(players, c['drop'])}" if c["drop"] else ""))
+        if y.button("Cancel", key=f"claim_{c['id']}"):
+            s.do(g["id"], lambda d, i=c["id"]: lg.cancel_claim(d, s.visitor.id, i))
+            st.rerun()
+
+
+def _trades(s: Screen, g: dict) -> None:
+    st, team, players = s.st, g["members"][s.visitor.id]["team"], s.players(g)
+    settings = Settings.from_state(g["settings"])
+
+    def names(ids: list[str]) -> str:
+        return ", ".join(_name(players, p) for p in ids)
+
+    for t in [t for t in g["trades"] if t["status"] == "open"]:
+        sent = t["from"] == team
+        with st.container(border=True):
+            other_name = plain(g["teams"][t["to"] if sent else t["from"]]["name"])
+            st.markdown(f"**{'Your offer to' if sent else 'Offer from'} {other_name}**")
+            st.markdown(f"You give {names(t['give'] if sent else t['get'])}. "
+                        f"You get {names(t['get'] if sent else t['give'])}.")
+            if sent:
+                if st.button("Withdraw", key=f"tr_w_{t['id']}"):
+                    s.do(g["id"], lambda d, i=t["id"]: lg.withdraw_trade(d, s.visitor.id, i), "Offer withdrawn.")
+                    st.rerun()
+                continue
+            a, b = st.columns(2)
+            for col, label, yes in ((a, "Accept", True), (b, "Decline", False)):
+                if col.button(label, key=f"tr_{label}_{t['id']}"):
+                    s.do(g["id"], lambda d, i=t["id"], y=yes: lg.answer_trade(d, s.visitor.id, i, y, players, time.time()),
+                         "Trade accepted." if yes else "Offer declined.")
+                    st.rerun()
+    others = [t for t in g["teams"] if t != team]
+    other = st.selectbox("Trade with", others, format_func=lambda t: g["teams"][t]["name"], key="tr_team")
+    a, b = st.columns(2)
+    give = a.multiselect("You give", g["rosters"][team], format_func=lambda p: _name(players, p),
+                         key=f"tr_give_{g['revision']}")
+    get = b.multiselect("You get", g["rosters"][other], format_func=lambda p: _name(players, p),
+                        key=f"tr_get_{other}_{g['revision']}")
+    if give and get:
+        mine, theirs = ([players[p] for p in g["rosters"][t] if p in players] for t in (team, other))
+        r = evaluate(mine, theirs, give, get, settings)
+        st.markdown(f"{r['verdict']}. Your best lineup {r['my_change']:+.1f}, theirs {r['their_change']:+.1f}.")
+        if st.button("Send offer", key="tr_send", disabled=not r["legal"]):
+            s.do(g["id"], lambda d: lg.propose_trade(d, s.visitor.id, other, give, get, time.time()), "Offer sent.")
+            st.rerun()
+
+
+def _table(s: Screen, g: dict) -> None:
+    s.st.dataframe([{"Place": r["rank"], "Team": r["name"], "W": r["W"], "L": r["L"], "T": r["T"],
+                     "For": round(r["for"], 1), "Against": round(r["against"], 1)} for r in lg.standings(g)],
+                   hide_index=True, width="stretch")
+    for i, rnd in enumerate(g["bracket"], 1):
+        s.st.markdown(f"**Playoff round {i}**")
+        for m in rnd:
+            won = f", won by {plain(g['teams'][m['winner']]['name'])}" if m["winner"] else ""
+            s.st.markdown(f"- {plain(g['teams'][m['a']]['name'])} against {plain(g['teams'][m['b']]['name'])}{won}")
+
+
+def _talk(s: Screen, g: dict) -> None:
+    st = s.st
+    # The box is named after the number of messages saved, so it empties only once a message is really stored.
+    key = f"talk_{g['id']}_{len(g['messages'])}"
+    body = st.text_input("Message", max_chars=1000, key=key)
+    if st.button("Send", key="talk_send"):
+        s.do(g["id"], lambda d: lg.post(d, s.visitor.id, body, time.time()))
+        st.rerun()
+    for m in reversed(g["messages"][-50:]):
+        a, b = st.columns([6, 1])
+        a.markdown(f"**{plain(m['name'])}**: {plain(m['body'])}")
+        if s.visitor.id in (m["user"], g["commissioner"]) and b.button("Delete", key=f"ms_{m['id']}"):
+            s.do(g["id"], lambda d, i=m["id"]: lg.delete_message(d, s.visitor.id, i))
+            st.rerun()
+
+
+def _news(s: Screen, g: dict) -> None:
+    for e in reversed(g["log"][-40:]):
+        s.st.markdown(f"- {plain(e['text'])}")
+    if not g["log"]:
+        s.st.caption("Nothing has happened yet.")
+
+
+def ami_context(s: Screen, g: dict) -> ami.Context:
+    team, players, settings = g["members"][s.visitor.id]["team"], s.players(g), Settings.from_state(g["settings"])
+    draft = rooms.load(s.store, g["id"]) if g["status"] == lg.DRAFTING else None
+    if draft:
+        return ami.Context(settings, draft["pool"], dr.roster(draft, team), draft=draft, team_id=team)
+    rosters = {g["teams"][t]["name"]: [players[p] for p in r if p in players] for t, r in g["rosters"].items() if t != team}
+    return ami.Context(settings, s.pool(g), [players[p] for p in g["rosters"][team] if p in players], rosters)

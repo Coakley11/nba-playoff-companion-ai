@@ -31,7 +31,7 @@ def should_skip_page_heavy_body(st: Any, page: str) -> bool:
     """Placeholder main content — shell stays interactive."""
     if not should_defer_heavy_startup(st):
         return False
-    if page in frozenset({"Legacy Tracker", "My Team Today"}):
+    if page in frozenset({"Legacy Tracker"}):
         return False
     ss = st.session_state
     key = f"_validation_full_{page.replace(' ', '_').lower()}"

@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from companion import facts
+from companion import facts, game_story
+from hoops_core import comebacks
 from hoops_core import win_probability as wp
-from hoops_core.season import EASTERN, eastern_today
+from hoops_core.season import EASTERN, eastern_today, season_phase
 from hoops_core.teams import nickname
 
 FACT, ESTIMATE = "fact", "estimate"
@@ -21,7 +22,7 @@ class Line:
 
 @dataclass
 class Briefing:
-    mode: str  # live | postgame | pregame | off_day | no_games
+    mode: str  # live | postgame | pregame | off_day | offseason | no_games
     headline: str
     lines: list[Line] = field(default_factory=list)
     keys: list[str] = field(default_factory=list)
@@ -128,7 +129,36 @@ def _estimate_line(out: Briefing, team: str, home_prob: float, home: bool, detai
     out.add(f"{wp.LABEL}: {chance_text(ours)} chance the {nickname(team)} win{detail}.", ESTIMATE)
 
 
-def live_lines(out: Briefing, team: str, game: dict, expected: float) -> None:
+def _momentum_line(out: Briefing, team: str, home: bool, opp: str, events: list[dict]) -> None:
+    swing = game_story.recent_swing(events)
+    if not swing:
+        return
+    ours, theirs = (swing["home"], swing["away"]) if home else (swing["away"], swing["home"])
+    span = f"{round(swing['seconds'] / 60)} minutes"
+    nick = nickname(team)
+    if ours - theirs >= 5:
+        out.add(f"Momentum: the {nick} have won the last {span} of play {ours}-{theirs}.")
+    elif theirs - ours >= 5:
+        out.add(f"Momentum: the {opp} have won the last {span} of play {theirs}-{ours}. A stop matters here.")
+
+
+def _comeback_lines(out: Briefing, team: str, opp: str, us: dict, them: dict, game: dict, chance: float) -> None:
+    """For a team that is behind: how often this is overcome, said plainly."""
+    done = min(3, game["period"] if game["clock_seconds"] == 0 and game["period"] <= 3 else game["period"] - 1)
+    if done >= 1 and len(us["periods"]) >= done and len(them["periods"]) >= done:
+        deficit = sum(them["periods"][:done]) - sum(us["periods"][:done])
+        if deficit > 0 and (text := comebacks.sentence(done, deficit)):
+            out.add(text)
+    nick = nickname(team)
+    if chance >= 0.35:
+        out.add(f"This is very much a game. The {nick} are one good stretch from the lead.", ESTIMATE)
+    elif chance >= 0.10:
+        out.add(f"The {nick} are up against it but not out of it. The next few minutes decide which.", ESTIMATE)
+    else:
+        out.add(f"Honestly, a {nick} win from here would be a rare comeback.", ESTIMATE)
+
+
+def live_lines(out: Briefing, team: str, game: dict, expected: float, events: list[dict] | None = None) -> None:
     us, them, home = facts.side_of(game, team)
     nick, opp = nickname(team), nickname(them["tricode"])
     lead = us["score"] - them["score"]
@@ -138,8 +168,11 @@ def live_lines(out: Briefing, team: str, game: dict, expected: float) -> None:
         out.add(f"The {nick} are {state}. Status: {game['status_text']}.")
     else:
         left = wp.seconds_remaining(game["period"], game["clock_seconds"])
-        _estimate_line(out, team, wp.home_win_probability(expected, lead=lead if home else -lead, seconds_left=left),
-                       home, f", {state} with {_minutes(left)} left")
+        chance = wp.home_win_probability(expected, lead=lead if home else -lead, seconds_left=left)
+        _estimate_line(out, team, chance, home, f", {state} with {_minutes(left)} left")
+        _momentum_line(out, team, home, opp, events or [])
+        if lead < 0:
+            _comeback_lines(out, team, opp, us, them, game, chance if home else 1 - chance)
         if lead < 0 and left >= 60:
             out.add(f"What it takes: outscore the {opp} by {1 - lead} the rest of the way, about "
                     f"{(1 - lead) / (left / 60):.1f} points a minute better.")
@@ -159,8 +192,53 @@ def _minutes(seconds: float) -> str:
     return f"{int(seconds // 60)}:{int(seconds % 60):02d}" if seconds >= 60 else f"{seconds:.1f} seconds"
 
 
-def build(team: str, schedule: list[dict], standings: list[dict], now: datetime) -> Briefing:
-    mode, game = pick_game(schedule, team, now)
+def _series_line(out: Briefing, schedule: list[dict], team: str) -> bool:
+    series = facts.playoff_series(schedule, team)
+    if not series:
+        return False
+    s, nick = series[-1], nickname(team)
+    opp, score = nickname(s["opponent"]), f"{max(s['wins'], s['losses'])}-{min(s['wins'], s['losses'])}"
+    if s["over"]:
+        out.add(f"{s['round'][0].upper() + s['round'][1:]}: the {nick} "
+                f"{'beat' if s['wins'] > s['losses'] else 'lost to'} the {opp}, {score}.")
+    elif s["wins"] == s["losses"]:
+        out.add(f"{s['round'][0].upper() + s['round'][1:]}: the {nick} and {opp} are level at {score}.")
+    else:
+        lead = s["wins"] > s["losses"]
+        need = 4 - max(s["wins"], s["losses"])
+        out.add(f"{s['round'][0].upper() + s['round'][1:]}: the {nick if lead else opp} lead {score} and need "
+                f"{need} more to go through.")
+    return True
+
+
+def season_review(team: str, games: list[dict], season: str) -> list[str]:
+    """How a finished season went, from results."""
+    regular = facts.results([g for g in games if g["type"] == "regular"], team)
+    if not regular:
+        return []
+    nick, won = nickname(team), sum(r["margin"] > 0 for r in regular)
+    best = max(regular, key=lambda r: r["margin"])
+    lines = [f"The {nick} went {won}-{len(regular) - won} in {season}."]
+    series = facts.playoff_series(games, team)
+    for s in series:
+        lines.append(f"{s['round'][0].upper() + s['round'][1:]}: {'beat' if s['wins'] > s['losses'] else 'lost to'} the "
+                     f"{nickname(s['opponent'])} {max(s['wins'], s['losses'])}-{min(s['wins'], s['losses'])}.")
+    if series and series[-1]["round"] == "NBA Finals" and series[-1]["wins"] == 4:
+        lines[0] = f"The {nick} went {won}-{len(regular) - won} in {season} and won the NBA championship."
+    if best["margin"] > 0:
+        lines.append(f"Biggest win: {best['for']}-{best['against']} over the {nickname(best['opponent'])}.")
+    return lines
+
+
+def build(team: str, schedule: list[dict], standings: list[dict], now: datetime, *,
+          events: list[dict] | None = None, last_season: tuple[str, list[dict]] | None = None,
+          focus: dict | None = None) -> Briefing:
+    """``events``: live scores so far, for momentum. ``last_season``: (name, games), used between seasons.
+    ``focus``: talk about this game rather than the most timely one."""
+    if focus:
+        mode, game = {"live": "live", "final": "postgame"}.get(focus["status"], "pregame"), focus
+    else:
+        mode, game = pick_game(schedule, team, now)
     nick = nickname(team)
     out = Briefing(mode, f"No {nick} games are on the schedule right now", game=game)
     rows = facts.results(schedule, team)
@@ -173,7 +251,7 @@ def build(team: str, schedule: list[dict], standings: list[dict], now: datetime)
         counted = game["type"] in facts.COUNTED
         estimate = facts.pregame_estimate(schedule, game) if counted else None
         if mode == "live":
-            live_lines(out, team, game, estimate["expected_margin"] if estimate else 0.0)
+            live_lines(out, team, game, estimate["expected_margin"] if estimate else 0.0, events)
         elif mode == "postgame":
             margin = us["score"] - them["score"]
             out.headline = f"{nick} {'win' if margin > 0 else 'fall'}, {us['score']}-{them['score']} {where} the {opp}"
@@ -193,7 +271,7 @@ def build(team: str, schedule: list[dict], standings: list[dict], now: datetime)
                 out.add(f"The {opp} are {theirs['wins']}-{theirs['losses']} over their last {theirs['games']}, with an "
                         f"average margin of {theirs['avg_margin']:+.1f}.")
             met = [r for r in rows if r["opponent"] == them["tricode"]]
-            if met:
+            if met and game["type"] != "playoffs":
                 won = sum(r["margin"] > 0 for r in met)
                 out.add(f"Season series: the {nick} {'lead' if won * 2 > len(met) else 'trail' if won * 2 < len(met) else 'are level'}"
                         f" {max(won, len(met) - won)}-{min(won, len(met) - won)}.")
@@ -205,9 +283,14 @@ def build(team: str, schedule: list[dict], standings: list[dict], now: datetime)
         if row and mode in ("pregame", "off_day", "live"):
             out.keys = keys_to_victory(row)
 
+    phase = season_phase(eastern_today(now), schedule)
+    if not rows or (mode == "no_games" and phase in ("offseason", "playoffs", "regular_complete")):
+        _offseason(out, team, schedule, rows, now, last_season)
+        return out
     if mode != "live":
         _form_lines(out, rows, team)
-    if standings:
+    in_playoffs = _series_line(out, schedule, team)
+    if standings and not in_playoffs:
         _outlook_lines(out, standings, team)
     if mode == "postgame":
         ahead = facts.upcoming(schedule, team, now)
@@ -215,3 +298,28 @@ def build(team: str, schedule: list[dict], standings: list[dict], now: datetime)
             _, them, home = facts.side_of(ahead[0], team)
             out.add(f"Next: {'vs' if home else 'at'} the {nickname(them['tricode'])}, {tip_text(ahead[0])}.")
     return out
+
+
+def _offseason(out: Briefing, team: str, schedule: list[dict], rows: list[dict], now: datetime,
+               last_season: tuple[str, list[dict]] | None) -> None:
+    """Between seasons, or after this team's last game: look back at what happened and ahead to what is known."""
+    nick = nickname(team)
+    if rows:
+        out.mode, out.headline = "offseason", f"The {nick} season is over"
+        year = min(g["date"] for g in schedule if g["type"] == "regular").year
+        for text in season_review(team, schedule, f"{year}-{(year + 1) % 100:02d}"):
+            out.add(text)
+        return
+    ahead = facts.upcoming([g for g in schedule if g["type"] == "regular"], team, now)
+    if ahead:
+        _, them, home = facts.side_of(ahead[0], team)
+        days = (ahead[0]["date"] - eastern_today(now)).days
+        out.mode = "offseason"
+        out.headline = f"{plural(days, 'day')} until the {nick} season opener"
+        out.add(f"Opening night: {'vs' if home else 'at'} the {nickname(them['tricode'])}, {tip_text(ahead[0])}.")
+    if last_season:
+        out.mode = "offseason"
+        if not ahead:
+            out.headline = f"{nick} offseason"
+        for text in season_review(team, last_season[1], last_season[0]):
+            out.add(text)

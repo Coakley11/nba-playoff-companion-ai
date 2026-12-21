@@ -15,7 +15,7 @@ from fantasy.rules import CATEGORIES, POINTS, Settings, positions_for  # noqa: E
 from fantasy.trades import evaluate  # noqa: E402
 from fantasy.valuation import build_pool  # noqa: E402
 
-TOTALS = provider().player_totals("s").data
+TOTALS = provider().player_totals("2026-27").data
 
 
 def make(teams=4, mode=CATEGORIES, auto=True, **kw):

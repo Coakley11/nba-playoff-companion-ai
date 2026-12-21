@@ -39,11 +39,23 @@ def page_text(at):
     return " ".join(str(x.value) for kind in (at.title, at.subheader, at.markdown, at.caption, at.info, at.warning) for x in kind)
 
 
-def test_opens_on_my_team_today(app):
-    app.run()
+def go(app, page):
+    app.sidebar.radio(key="companion_page").set_value(page).run()
     assert not app.exception
-    assert app.title[0].value == "My Team Today"
-    assert "Playoff picture" in page_text(app) and "Source: NBA stats" in page_text(app)
+    return page_text(app)
+
+
+def test_every_page_opens_and_says_the_data_is_recorded(app):
+    app.run()
+    assert not app.exception and app.title[0].value == "My Team Today"
+    first = page_text(app)
+    assert "Basketball Companion" in first and "Playoff picture" in first and "Nothing on this page is live" in first
+    assert "Legacy watch" in first and "Ask about this" not in str([t.label for t in app.text_input])  # AI is off
+    live = go(app, "Live Game Center")
+    assert "What it takes" in live or "Momentum" in live or "chance the" in live
+    assert "Knicks" in go(app, "Standings")
+    legacy = go(app, "Legacy Tracker")
+    assert "Official franchise rankings" in legacy and "132 more to pass Walt Frazier" in legacy
 
 
 def test_choice_of_team_is_remembered(app):
@@ -59,13 +71,25 @@ def test_choice_of_team_is_remembered(app):
     assert build_nba_disk_state(St)["companion_profile"]["team"] == "BOS"
 
 
-def test_legacy_tracker_leads_with_official_totals(app):
+def test_archive_and_old_command_center_links(app):
+    app.query_params["suite_page"] = "🏆 Playoff Bracket"
+    app.session_state["page_override"] = "🏆 Playoff Bracket"
     app.run()
-    app.radio(key="nba_choose_page").set_value("👑 Legacy Tracker").run()
     assert not app.exception
-    shown = page_text(app)
-    assert "Official franchise rankings" in shown and "placeholders" not in shown
-    assert not [m for m in app.metric if m.label == "Final legacy score (fan model · actual exit)"]
+    assert app.session_state["companion_page"] == "2026 playoffs archive"
+    assert app.session_state["nba_choose_page"] == "🏆 Playoff Bracket"
+    assert "kept as an archive" in page_text(app)
+
+
+@pytest.mark.parametrize("label,page", [("🔴 Live Game Center", "Live Game Center"), ("👑 Legacy Tracker", "Legacy Tracker"),
+                                        ("🧠 Matchup Intelligence", "2026 playoffs archive"), ("My Team Today", "My Team Today")])
+def test_old_labels_lead_to_the_page_that_replaced_them(label, page):
+    from hoops_core import navigation as nav
+
+    state = {"page_override": label}
+    nav.follow_link(state)
+    assert state[nav.PAGE_KEY] == page and state[nav.KEY] == nav.COMPANION
+    assert ("page_override" in state) == (page == nav.ARCHIVE)
 
 
 def test_no_invented_logs_or_standouts():
