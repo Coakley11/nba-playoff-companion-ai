@@ -72,12 +72,21 @@ def test_mock_draft_from_start_to_saved(monkeypatch):
     assert len(app.session_state["fantasy_saved_drafts"]) == 1  # a rerun does not save it twice
 
 
-def test_friends_draft_and_play_a_season_together(monkeypatch, tmp_path):
+@pytest.mark.parametrize("where", ["local", "database"])
+def test_friends_draft_and_play_a_season_together(monkeypatch, tmp_path, where):
     """Three managers in separate sessions share one league: invite, draft, talk, trade and matchup."""
-    from fantasy import rooms
+    import os
 
+    from fantasy import backend, rooms
+
+    if where == "database":
+        if not os.environ.get("HOOPS_LEAGUE_DB_URL", "").startswith("http://127.0.0.1:"):
+            pytest.skip("no development database here")
+        # Accounts come from sign-in with a real database; here each session is told who it is.
+        monkeypatch.setattr(backend, "visitor", lambda st: backend.Visitor(
+            f"dev:{st.query_params['dev_user']}", st.query_params["dev_user"]))
     monkeypatch.setattr(pv, "_default", provider())
-    monkeypatch.setenv("HOOPS_LEAGUE_STORE", "local")
+    monkeypatch.setenv("HOOPS_LEAGUE_STORE", where)
     monkeypatch.setenv("HOOPS_LEAGUE_FOLDER", str(tmp_path))
     monkeypatch.setenv("HOOPS_LEAGUE_DEV_USERS", "on")
     monkeypatch.delenv("HOOPS_AI", raising=False)
@@ -101,10 +110,8 @@ def test_friends_draft_and_play_a_season_together(monkeypatch, tmp_path):
     next(t for t in ann.text_input if t.label == "League name").input("Friday Night")
     next(x for x in ann.selectbox if x.label == "Teams" and x.key is None).select(4)
     press(ann, "Create league")
-    from fantasy import backend
-
     store = backend.store()
-    key = store.keys("league")[0]
+    key = next(g["id"] for g in store.for_member("dev:ann") if g["name"] == "Friday Night")
     code = store.load("league", key)["code"]
     assert code in said(ann)
     assert "Friday Night" not in said(visit("eve"))
