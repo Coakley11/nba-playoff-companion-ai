@@ -13,6 +13,7 @@ from fantasy.rules import CATEGORIES, DEFAULT_SLOTS, POINTS, Settings
 from fantasy.strategy import STRATEGIES, choices
 from fantasy.trades import evaluate, lineup_value
 from fantasy.valuation import build_pool, team_profile
+from fantasy.widgets import choose_anyone, edit_queue
 from hoops_core.provider import DataHub, default_provider
 from hoops_core.season import eastern_today, season_for
 
@@ -131,15 +132,12 @@ def _live(st: Any, draft: dict) -> None:
         right_col.button("Draft", key=f"mock_pick_{number}_{p['id']}", on_click=_draft_player,
                          args=(st, draft, p["id"], number))
     free = dr.addable(draft, ME)
-    names = {p["id"]: f"{p['rank']}. {p['name']} ({'/'.join(p['positions']) or '?'})" for p in free}
-    x, y = st.columns([5, 1], vertical_alignment="bottom")
-    other = x.selectbox("Or choose anyone", list(names), format_func=names.get, key=f"mock_any_{number}")
-    y.button("Draft", key="mock_pick_any", on_click=_draft_player, args=(st, draft, other, number))
-    queue = st.multiselect("Your queue: drafted in this order if your clock runs out", list(names),
-                           default=[q for q in draft["queues"][ME] if q in names], format_func=names.get,
-                           key=f"mock_queue_{number}")
-    if queue != draft["queues"][ME]:
-        dr.set_queue(draft, ME, queue)
+    if free:
+        choose_anyone(st, free, "mock", lambda pid: _draft_player(st, draft, pid, number))
+        queue = edit_queue(st, free, draft["queues"][ME], "mock")
+        if queue != draft["queues"][ME]:
+            dr.set_queue(draft, ME, queue)
+            st.rerun()
     _boards(st, draft)
 
 

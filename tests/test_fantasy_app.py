@@ -63,7 +63,21 @@ def test_mock_draft_from_start_to_saved(monkeypatch):
     app.button(key="mock_pause").click().run()
     assert app.session_state["fantasy_mock_draft"]["status"] == "paused"
     app.button(key="mock_resume").click().run()
-    for _ in range(13):
+    assert max(len(b.options) for b in app.selectbox) <= 40  # long menus freeze browsers after every pick
+    app.toggle(key="mock_queue_open").set_value(True).run()
+    app.text_input(key="mock_queue_search").input("sabonis").run()
+    queue = next(m for m in app.multiselect if m.label == "Queue")
+    assert "Sabonis" in queue.options[0]
+    pool = app.session_state["fantasy_mock_draft"]["pool"]
+    queue.set_value([next(p["id"] for p in pool if "Sabonis" in p["name"])]).run()
+    assert len(app.session_state["fantasy_mock_draft"]["queues"]["me"]) == 1 and not app.exception
+    app.text_input(key="mock_search").input("gobert").run()
+    app.button(key="mock_pick_any").click().run()
+    draft = app.session_state["fantasy_mock_draft"]
+    names = {p["id"]: p["name"] for p in draft["pool"]}
+    assert "Rudy Gobert" in [names[p["player_id"]] for p in draft["picks"] if p["team_id"] == "me"]
+    assert app.session_state["mock_search"] == ""
+    for _ in range(12):
         click_a_pick(app)
     draft = app.session_state["fantasy_mock_draft"]
     assert draft["status"] == "complete" and len(draft["picks"]) == 104
