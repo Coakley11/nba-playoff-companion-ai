@@ -33,7 +33,7 @@ The six steady failures concern the developer workspace and account ownership (`
 |---|---|
 | `stats.nba.com` | Has everything needed: schedule, live score and clock, standings, players, franchise totals. Box score and play-by-play came back empty during a live game and complete once it was final |
 | Rate limit | Stopped answering after about 60 quick requests, and recovered within about 15 minutes |
-| Cloud hosting | The `nba_api` project says the site does not answer many cloud-provider addresses |
+| Cloud hosting | The site did not answer from our Google Cloud test machine (one request at each of two screen sizes, both timed out). The `nba_api` project reports the same for many cloud providers. **Expect the hosted app to have no live data from this source**; the Streamlit Cloud address itself is still to be tested |
 | `cdn.nba.com` live feed | Refused every request from this machine (403) |
 | Licence | NBA.com's terms restrict commercial reuse of its materials. We have no licence. **Get legal advice or a licensed feed before charging money** |
 | ESPN injury page | Page scraping with no agreement. Needs a licensed replacement |
