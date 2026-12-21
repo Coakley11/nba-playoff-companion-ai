@@ -17,6 +17,7 @@ from fantasy.store import Conflict, Store, create, leagues_for, update
 from fantasy.strategy import STRATEGIES, choices
 from fantasy.trades import evaluate
 from fantasy.valuation import build_pool
+from fantasy.widgets import choose_anyone, edit_queue
 from hoops_core.provider import DataHub
 from hoops_core.season import eastern_today, season_for
 
@@ -318,16 +319,11 @@ def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
                    + "; ".join(r["reasons"]))
         y.button("Draft", key=f"room_pick_{number}_{p['id']}", on_click=take, args=(p["id"],), disabled=not my_turn)
     free = dr.addable(draft, team)
-    names = {p["id"]: f"{p['rank']}. {p['name']} ({'/'.join(p['positions']) or '?'})" for p in free}
-    if not names:
+    if not free:
         return
-    x, y = st.columns([5, 1], vertical_alignment="bottom")
-    other = x.selectbox("Or choose anyone", list(names), format_func=names.get, key=f"room_any_{number}")
-    y.button("Draft", key="room_pick_any", on_click=take, args=(other,), disabled=not my_turn)
-    saved = [q for q in draft["queues"][team] if q in names]
-    queue = st.multiselect("Your private queue: drafted in this order if your clock runs out", list(names),
-                           default=saved, format_func=names.get, key=f"room_queue_{number}")
-    if queue != saved:
+    choose_anyone(st, free, "room", take, disabled=not my_turn)
+    queue = edit_queue(st, free, draft["queues"][team], "room")
+    if queue != [q for q in draft["queues"][team] if q in {p["id"] for p in free}]:
         _room_action(s, g["id"], lambda d: dr.set_queue(d, team, queue))
         _again(st)
 
@@ -339,10 +335,10 @@ def _boards(s: Screen, draft: dict, team: str) -> None:
     a.markdown("#### Your roster")
     a.dataframe([{"Player": p["name"], "Pos": "/".join(p["positions"]), "Value": round(p["value"], 1)}
                  for p in dr.roster(draft, team)], hide_index=True, width="stretch")
-    b.markdown("#### Picks")
+    b.markdown("#### Latest picks")
     b.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": players[p["player_id"]]["name"],
                   "How": {"manual": "", "queue": "From queue", "auto": "Automatic"}[p["source"]]}
-                 for p in reversed(draft["picks"])], hide_index=True, width="stretch")
+                 for p in reversed(draft["picks"][-24:])], hide_index=True, width="stretch")
 
 
 # --- during the season --------------------------------------------------------------------------------------
