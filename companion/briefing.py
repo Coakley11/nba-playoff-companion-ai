@@ -83,10 +83,13 @@ def pick_game(games: list[dict], team: str, now: datetime) -> tuple[str, dict | 
 
 
 def merge_board(schedule: list[dict], board: list[dict]) -> list[dict]:
-    """The schedule with today's scoreboard laid over it: the board is minutes fresher."""
+    """The schedule with today's scoreboard laid over it: the board is minutes fresher.
+
+    A game the schedule copy calls live but the board does not list was live when that copy was made. Its score is
+    old, so it is neither live nor final until the schedule is read again."""
     fresh = {g["game_id"]: g for g in board}
-    return [{**g, **{k: v for k, v in fresh[g["game_id"]].items() if v is not None}}
-            if g["game_id"] in fresh else g for g in schedule]
+    return [{**g, **{k: v for k, v in fresh[g["game_id"]].items() if v is not None}} if g["game_id"] in fresh
+            else {**g, "status": "unsettled"} if g["status"] == "live" else g for g in schedule]
 
 
 def _form_lines(out: Briefing, rows: list[dict], team: str) -> None:
@@ -232,9 +235,10 @@ def season_review(team: str, games: list[dict], season: str) -> list[str]:
 
 def build(team: str, schedule: list[dict], standings: list[dict], now: datetime, *,
           events: list[dict] | None = None, last_season: tuple[str, list[dict]] | None = None,
-          focus: dict | None = None) -> Briefing:
+          focus: dict | None = None, complete: bool = True) -> Briefing:
     """``events``: live scores so far, for momentum. ``last_season``: (name, games), used between seasons.
-    ``focus``: talk about this game rather than the most timely one."""
+    ``focus``: talk about this game rather than the most timely one. ``complete``: False while ``schedule`` holds
+    only today's games, when nothing may be said about the season."""
     if focus:
         mode, game = {"live": "live", "final": "postgame"}.get(focus["status"], "pregame"), focus
     else:
@@ -283,8 +287,14 @@ def build(team: str, schedule: list[dict], standings: list[dict], now: datetime,
         if row and mode in ("pregame", "off_day", "live"):
             out.keys = keys_to_victory(row)
 
+    if not complete:
+        if mode == "live":
+            out.add("The season is still loading, so our estimate treats the two teams as equal for now.", ESTIMATE)
+        if mode == "no_games":
+            out.headline = f"The {nick} do not play today"
+        return out
     phase = season_phase(eastern_today(now), schedule)
-    if not rows or (mode == "no_games" and phase in ("offseason", "playoffs", "regular_complete")):
+    if (not rows and mode != "live") or (mode == "no_games" and phase in ("offseason", "playoffs", "regular_complete")):
         _offseason(out, team, schedule, rows, now, last_season)
         return out
     if mode != "live":

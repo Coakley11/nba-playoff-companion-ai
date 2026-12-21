@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from companion import briefing, facts, game_story, legacy
@@ -14,6 +15,7 @@ from hoops_core.season import eastern_today, season_for
 from hoops_core.sourced import Sourced
 
 LIVE_REFRESH_SECONDS = 25
+LATE_GAMES = timedelta(hours=5)  # games in the West end after midnight Eastern: until 5 AM, stay on that night's games
 
 
 # --- shared pieces ------------------------------------------------------------------------------------------
@@ -180,7 +182,7 @@ def _render_game_detail(st: Any, source: DataHub, schedule: list[dict], game: di
 
 def _load(source: DataHub) -> dict:
     now = source.now()
-    day = eastern_today(now)
+    day = eastern_today(now - LATE_GAMES)
     season = season_for(day)
     return {"now": now, "day": day, "season": season, "schedule": source.schedule(season),
             "standings": source.standings(season), "board": source.scoreboard(day)}
@@ -212,7 +214,8 @@ def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) ->
         last = (before, old.data) if old.ok else None
     live = next((g for g in games if g["status"] == "live" and facts.involves(g, team)), None)
     trail = source.trail(live["game_id"]) if live else []
-    brief = briefing.build(team, games, standings.data or [], d["now"], events=trail, last_season=last)
+    brief = briefing.build(team, games, standings.data or [], d["now"], events=trail, last_season=last,
+                           complete=schedule.ok)
     st.subheader(brief.headline)
     if brief.mode == "live" and board.stale:
         st.warning(f"This score is from {age_text(board)}. The game has moved on since.")
@@ -327,7 +330,7 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
     game = next((g for g in games if g["game_id"] == chosen), {"date": d["day"], "postponed": False, **by_id[chosen]})
     side = team if facts.involves(game, team) else game["home"]["tricode"]
     brief = briefing.build(side, games or [game], d["standings"].data or [], d["now"],
-                           events=source.trail(chosen), focus=game)
+                           events=source.trail(chosen), focus=game, complete=schedule.ok)
     st.subheader(brief.headline)
     _quarters(st, game)
     for line in brief.lines:
