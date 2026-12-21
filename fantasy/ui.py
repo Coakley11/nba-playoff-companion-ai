@@ -130,7 +130,7 @@ def _live(st: Any, draft: dict) -> None:
                           + "; ".join(r["reasons"]))
         right_col.button("Draft", key=f"mock_pick_{number}_{p['id']}", on_click=_draft_player,
                          args=(st, draft, p["id"], number))
-    free = [p for p in dr.available(draft) if dr.can_add(draft, ME, p)]
+    free = dr.addable(draft, ME)
     names = {p["id"]: f"{p['rank']}. {p['name']} ({'/'.join(p['positions']) or '?'})" for p in free}
     x, y = st.columns([5, 1], vertical_alignment="bottom")
     other = x.selectbox("Or choose anyone", list(names), format_func=names.get, key=f"mock_any_{number}")

@@ -110,6 +110,20 @@ def can_add(draft: dict, team_id: str, player: dict) -> bool:
     return roster_fits(roster(draft, team_id) + [player], slots)
 
 
+def addable(draft: dict, team_id: str) -> list[dict]:
+    """Every available player this team could still take, best first."""
+    mine, slots = roster(draft, team_id), list(draft["settings"]["slots"])
+    fits: dict[tuple, bool] = {}  # players with the same positions get the same answer
+    out = []
+    for p in available(draft):
+        kind = tuple(p["positions"])
+        if kind not in fits:
+            fits[kind] = roster_fits(mine + [p], slots)
+        if fits[kind]:
+            out.append(p)
+    return out
+
+
 def pick(draft: dict, team_id: str, player_id: str, number: int, now: float, source: str = MANUAL) -> dict:
     """Make pick ``number``. Raises DraftError, changing nothing, if it is not allowed."""
     if draft["status"] != LIVE:
@@ -186,10 +200,8 @@ def recommend(draft: dict, team_id: str, limit: int = 5) -> list[dict]:
     given_up = STRATEGIES[draft.get("strategies", {}).get(team_id, BALANCED)]["ignore"]
     weak = [c for c in sorted(profile, key=profile.get) if c not in given_up][:3]  # never chase what the plan gives up
     plan = draft.get("strategies", {}).get(team_id, BALANCED)
-    ranked = sorted(available(draft), key=lambda p: (-plan_value(p, plan, settings), p["rank"]))
-    candidates = [p for p in ranked[: max(40, limit * 8)] if can_add(draft, team_id, p)]
-    if not candidates:  # only specific positions left: look through everyone
-        candidates = [p for p in available(draft) if can_add(draft, team_id, p)]
+    ranked = sorted(addable(draft, team_id), key=lambda p: (-plan_value(p, plan, settings), p["rank"]))
+    candidates = ranked[: max(40, limit * 8)]
     out = []
     for p in candidates:
         score, reasons = plan_value(p, plan, settings), [f"No. {p['rank']} on the board"]

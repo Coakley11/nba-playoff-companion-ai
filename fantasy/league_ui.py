@@ -6,6 +6,8 @@ import time
 from datetime import date
 from typing import Any
 
+from streamlit.errors import StreamlitAPIException
+
 from fantasy import ami, backend, rooms, season
 from fantasy import draft as dr
 from fantasy import league as lg
@@ -213,9 +215,27 @@ def _maybe_finish(s: Screen, g: dict) -> None:
         s.st.session_state[NOTE] = ("error", str(exc))
 
 
+def _again(st: Any) -> None:
+    """Redraw just the draft room when only it is running; otherwise the page."""
+    try:
+        st.rerun(scope="fragment")
+    except StreamlitAPIException:
+        st.rerun()
+
+
 def _draft_room(s: Screen, g: dict) -> None:
+    """The room refreshes by itself every two seconds, without redrawing the rest of the page."""
+    @s.st.fragment(run_every=2)
+    def room() -> None:
+        _room(s, g)
+
+    room()
+
+
+def _room(s: Screen, g: dict) -> None:
     st, boss, team = s.st, g["commissioner"] == s.visitor.id, g["members"][s.visitor.id]["team"]
-    draft = rooms.poll(s.store, g["id"], time.time())
+    now = time.time()
+    draft = rooms.poll(s.store, g["id"], now)
     if not draft:
         st.error("The draft room could not be opened. The commissioner can close it and try again.")
         if boss and st.button("Close the draft room", key="room_close_broken"):
@@ -225,54 +245,47 @@ def _draft_room(s: Screen, g: dict) -> None:
     st.markdown(f"### {plain(g['name'])} draft")
     if draft["status"] == dr.COMPLETE:
         _maybe_finish(s, g)
-        if st.button("Go to the season", type="primary", key="room_done"):
-            st.rerun()
+        league = s.store.load("league", g["id"])
+        if league and league["status"] != lg.DRAFTING:
+            st.rerun()  # the whole page moves on to the season
         _show_note(st)
         _boards(s, draft, team)
         return
+    _show_note(st)
     if draft["status"] == dr.WAITING:
+        league = s.store.load("league", g["id"])
+        if league and league["status"] != lg.DRAFTING:
+            st.rerun()  # the commissioner closed the room
         st.markdown("Draft order: " + ", ".join(f"{i}. {plain(t['name'])}" for i, t in enumerate(draft["teams"], 1)))
-        if boss:
-            a, b = st.columns(2)
-            if a.button("Start the draft", type="primary", key="room_start"):
-                _room_action(s, g["id"], lambda d: dr.start(d, time.time()))
-                st.rerun()
-            if b.button("Close the draft room", key="room_close"):
-                s.do(g["id"], lambda d: lg.cancel_drafting(d, s.visitor.id), "The draft room is closed.")
-                st.rerun()
-
-    seen = draft["revision"]
-
-    @st.fragment(run_every=2)
-    def clock() -> None:
-        now = time.time()
-        live = rooms.poll(s.store, g["id"], now)
-        if live is None or live["revision"] != seen:
-            st.rerun()  # something changed: redraw the whole room
-        if live["status"] == dr.WAITING:
+        if not boss:
             st.caption("Waiting for the commissioner to start.")
-        elif live["status"] == dr.PAUSED:
-            st.metric("Draft paused", f"{int(live['left'])}s left")
-        elif live["status"] == dr.LIVE:
-            on, number = dr.on_clock(live), len(live["picks"]) + 1
-            who = "you are on the clock" if on["id"] == team else f"{on['name']} on the clock"
-            st.metric(f"Round {(number - 1) // len(live['teams']) + 1}, pick {number}: {who}",
-                      f"{int(dr.seconds_left(live, now) or 0)}s")
-
-    clock()
-    if draft["status"] == dr.WAITING:
+            return
+        a, b = st.columns(2)
+        if a.button("Start the draft", type="primary", key="room_start"):
+            _room_action(s, g["id"], lambda d: dr.start(d, time.time()))
+            _again(st)
+        if b.button("Close the draft room", key="room_close"):
+            s.do(g["id"], lambda d: lg.cancel_drafting(d, s.visitor.id), "The draft room is closed.")
+            st.rerun()
         return
+    if draft["status"] == dr.PAUSED:
+        st.metric("Draft paused", f"{int(draft['left'])}s left")
+    else:
+        on, number = dr.on_clock(draft), len(draft["picks"]) + 1
+        who = "you are on the clock" if on["id"] == team else f"{on['name']} on the clock"
+        st.metric(f"Round {(number - 1) // len(draft['teams']) + 1}, pick {number}: {who}",
+                  f"{int(dr.seconds_left(draft, now) or 0)}s")
     if boss:
         a, b, _ = st.columns([1, 1, 3])
         if draft["status"] == dr.LIVE and a.button("Pause", key="room_pause"):
             _room_action(s, g["id"], lambda d: dr.pause(d, time.time()))
-            st.rerun()
+            _again(st)
         if draft["status"] == dr.PAUSED and a.button("Resume", type="primary", key="room_resume"):
             _room_action(s, g["id"], lambda d: dr.resume(d, time.time()))
-            st.rerun()
+            _again(st)
         if draft["picks"] and b.button("Take back last pick", key="room_undo"):
             _room_action(s, g["id"], lambda d: dr.undo(d, time.time()))
-            st.rerun()
+            _again(st)
     _my_draft(s, g, draft, team)
     _boards(s, draft, team)
 
@@ -291,11 +304,11 @@ def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
                        format_func=lambda k: STRATEGIES[k]["name"])
     if plan != current:
         _room_action(s, g["id"], lambda d: dr.set_strategy(d, team, plan))
-        st.rerun()
+        _again(st)
     away = next(t["auto"] for t in draft["teams"] if t["id"] == team)
     if b.toggle("Draft for me", value=away, key=f"room_auto_{away}") != away:
         _room_action(s, g["id"], lambda d: dr.set_auto(d, team, not away))
-        st.rerun()
+        _again(st)
     st.caption(STRATEGIES[plan]["about"])
     st.markdown("#### Draft coach")
     for r in dr.recommend(draft, team):
@@ -304,7 +317,7 @@ def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
         x.markdown(f"**{p['name']}** ({p['team']}, {'/'.join(p['positions']) or 'position unknown'}): "
                    + "; ".join(r["reasons"]))
         y.button("Draft", key=f"room_pick_{number}_{p['id']}", on_click=take, args=(p["id"],), disabled=not my_turn)
-    free = [p for p in dr.available(draft) if dr.can_add(draft, team, p)]
+    free = dr.addable(draft, team)
     names = {p["id"]: f"{p['rank']}. {p['name']} ({'/'.join(p['positions']) or '?'})" for p in free}
     if not names:
         return
@@ -316,7 +329,7 @@ def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
                            default=saved, format_func=names.get, key=f"room_queue_{number}")
     if queue != saved:
         _room_action(s, g["id"], lambda d: dr.set_queue(d, team, queue))
-        st.rerun()
+        _again(st)
 
 
 def _boards(s: Screen, draft: dict, team: str) -> None:
