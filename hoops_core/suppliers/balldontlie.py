@@ -89,7 +89,8 @@ def normalize(g: dict) -> dict:
                 "periods": [p for p in parts if p is not None]}
 
     stage = str(g.get("ist_stage") or "").lower()
-    cup_final = "final" in stage and "semi" not in stage and "quarter" not in stage
+    # The service calls the Cup final "Championship". It is the one Cup game that does not count in the standings.
+    cup_final = stage == "championship" or ("final" in stage and "semi" not in stage and "quarter" not in stage)
     when = g.get("datetime")
     return {
         "game_id": f"bdl-{g['id']}",

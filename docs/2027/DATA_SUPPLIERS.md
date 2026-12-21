@@ -1,6 +1,6 @@
 # NBA data suppliers
 
-Checked December 20, 2026. Nothing has been bought and no account has been opened.
+Checked December 21, 2026. Nothing has been bought. A free BALLDONTLIE account is open.
 
 ## Options
 
@@ -22,7 +22,7 @@ This is a reading of public pages, not legal advice. Get advice before charging 
 
 ## Recommendation
 
-1. **Now, $0:** open a free BALLDONTLIE key. That covers live scores, standings, win estimates, momentum, comeback context, playoff series and offseason reviews.
+1. **Now, $0:** the free BALLDONTLIE key. It covers live scores, standings, win estimates, momentum, comeback context, playoff series and offseason reviews.
 2. **When fantasy opens:** weekly scoring needs player game statistics. ALL-STAR at $9.99 a month is the cheapest confirmed source. Franchise history needs GOAT or another source.
 3. **Worth asking, $0:** the MySportsFeeds first-year waiver and Acceleradar.
 
@@ -33,9 +33,21 @@ This is a reading of public pages, not legal advice. Get advice before charging 
 | Supplier | State |
 |---|---|
 | `nba_stats` | Working. Development only |
-| `balldontlie` | Written from its documentation and tested with sample data. **Not yet run against the real service**, which needs a key |
+| `balldontlie` | Checked against the real service on December 21, 2026: 20 of 20 games and scores and all 30 win-loss records match NBA.com |
 | `recorded` | Real NBA.com data from the evening of December 20, 2026. Every page says it is recorded |
 
 Standings worked out from results matched the official win-loss record of all 30 teams for 2025-26. Tied teams can be in a different order.
+
+## Requests on the free plan (five a minute)
+
+| When | Requests |
+|---|---|
+| Games in progress | One every 20 seconds at most, shared by everyone |
+| Before the first tip-off, or after the last game | One every 10 minutes, then at once at tip-off |
+| Season so far | 13 after a restart (about 4 minutes, 6 during games), then one every 30 minutes and a full read once a day |
+| A finished season | Once a week |
+
+The limit belongs to the key, not the app. Two running copies with the same key, such as Dev and a laptop, share it.
+When the service refuses or fails, pages show the last copy with its age and a warning.
 
 Sources: [BALLDONTLIE NBA](https://nba.balldontlie.io/), [BALLDONTLIE terms](https://www.balldontlie.io/terms.html), [Goalserve](https://www.goalserve.com/sport-data-feeds/nba-api/prices), [MySportsFeeds](https://www.mysportsfeeds.com/feed-pricing/), [SportsDataIO](https://sportsdata.io/pricing), [Sportradar](https://developer.sportradar.com/), [Acceleradar](https://thefsga.org/sportradar-introduces-acceleradar), [API-Sports](https://api-sports.io/sports/nba), [NBA terms](https://www.nba.com/termsofuse).

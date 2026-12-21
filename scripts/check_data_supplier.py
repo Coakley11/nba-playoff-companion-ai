@@ -70,6 +70,7 @@ if "--season" in sys.argv and not failed:
     if games.ok and official.ok:
         real = {r["tricode"]: (r["wins"], r["losses"]) for r in official.data}
         off = [r["tricode"] for r in hub.standings(season).data if real[r["tricode"]] != (r["wins"], r["losses"])]
-        say(len(off) <= 4, f"standings match NBA.com for {30 - len(off)} of 30 teams; different: {off}")
+        playing = sum(g["status"] == "live" for g in hub.scoreboard(today).data or [])
+        say(len(off) <= 2 * playing, f"standings match NBA.com for {30 - len(off)} of 30 teams; different: {off}")
 print("FAILED" if failed else "ALL PASS", failed)
 sys.exit(bool(failed))
