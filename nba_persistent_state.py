@@ -24,6 +24,7 @@ _WORKSPACE_DEFAULT_TEAMS: dict[str, str] = {
 
 _PERSIST_KEYS = (
     "favorite_team_sidebar",
+    "companion_profile",
     "page_override",
     "page_label_last",
     "USE_DEMO_BACKUP",

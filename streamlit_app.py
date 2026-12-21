@@ -6624,7 +6624,18 @@ def render_legacy_tracker_page(team_name):
 
     render_page_trust_strip("legacy")
     render_fan_product_shell_open()
+    if not _ultra_fast_active() and not pp.is_demo_mode(st):
+        from companion.ui import render_franchise_climb
 
+        render_franchise_climb(st, team_name)
+        st.divider()
+        st.markdown("### Fan model")
+        st.caption("Everything below is our own legacy score and simulator: opinion built on playoff logs, not an official ranking.")
+
+    if _qa_skip_expensive_apis() and not pp.is_demo_mode(st):
+        st.info("Fast load is on, so playoff game logs are not loaded. Turn it off in the sidebar to see the fan model.")
+        render_fan_product_shell_close()
+        return
     player_pool = current_roster_names(team_name, limit=15)
     if pp.is_demo_mode(st) and "Jalen Brunson" in player_pool:
         st.session_state.setdefault("legacy_tracker_player", "Jalen Brunson")
@@ -6638,23 +6649,8 @@ def render_legacy_tracker_page(team_name):
             log_legacy_tracker_player(team_name, player)
         except Exception:
             pass
-    if _qa_skip_expensive_apis() and not pp.is_demo_mode(st):
-        logs = None
-        current = {
-            "GP": 0,
-            "PTS": 18.0,
-            "REB": 6.0,
-            "AST": 3.0,
-            "STL": 0.8,
-            "BLK": 0.4,
-            "FG_PCT": 0.45,
-            "FG3_PCT": 0.34,
-            "PLUS_MINUS": 0.0,
-        }
-        st.caption("QA mode: NBA game-log API skipped — metrics are placeholders for layout testing.")
-    else:
-        logs = playoff_game_logs_for_player(player, team_name=team_name)
-        current = summarize_playoff_logs(logs)
+    logs = playoff_game_logs_for_player(player, team_name=team_name)
+    current = summarize_playoff_logs(logs)
 
     if (logs is None or logs.empty) and pp.is_demo_mode(st) and player == "Jalen Brunson":
         logs = demo_playoff_gamelog_from_bracket(player, team_name, CURRENT_NBA_SEASON)
@@ -6666,9 +6662,10 @@ def render_legacy_tracker_page(team_name):
             st.caption("Portfolio demo: showing realistic Brunson playoff snapshot for screenshot-ready legacy comparison.")
     elif logs is None or logs.empty:
         st.warning(
-            "NBA API did not return current playoff game logs for this player. "
-            "Eliminated postmortems still work from safe averages; active-team sliders default to reasonable baselines."
+            f"The NBA feed has no {CURRENT_NBA_SEASON} playoff game log for {player}, so there is nothing real to score."
         )
+        render_fan_product_shell_close()
+        return
     else:
         if not pp.is_capture_mode(st):
             st.success(f"Loaded {current['GP']} current playoff games for {player} from NBA API.")
@@ -7172,15 +7169,13 @@ def demo_playoff_gamelog_from_bracket(player_name, team_name, season):
 
 
 def fetch_playoff_gamelog(player_name, team_name, season=CURRENT_NBA_SEASON):
-    """NBA API log with curated bracket fallback for current-season playoffs."""
+    """Official NBA playoff log. Empty when the feed has none; synthetic rows exist only in portfolio demo mode."""
     if st.session_state.get("portfolio_demo_mode") or st.session_state.get("portfolio_screenshot_mode"):
         return demo_playoff_gamelog_from_bracket(player_name, team_name, season)
     pid = get_player_id(player_name)
     logs = pd.DataFrame()
     if pid:
         logs = _cached_playoff_gamelog(pid, season)
-    if logs is None or logs.empty:
-        logs = demo_playoff_gamelog_from_bracket(player_name, team_name, season)
     return logs if logs is not None else pd.DataFrame()
 
 
@@ -8899,28 +8894,41 @@ def player_temp(r):
     if fga >= 8 and pct <= .30: return "❄️"
     return ""
 
-def win_prob(margin, period, is_home):
-    w = {1:1.2, 2:1.8, 3:2.8, 4:4.5}.get(max(1,min(safe_int(period,1),4)), 4.5)
-    return int(max(1, min(99, round(50 + margin*w + (2.5 if is_home else 0)))))
+def _clock_left_in_period(clock):
+    """Seconds left in the period from 'PT04M12.00S', '4:12' or '4'; None when there is no clock."""
+    from hoops_core.provider import clock_seconds
 
-
-def live_win_probability(team_name, opp_name, margin, period, is_home, box_df=None):
-    """Broadcast model: score/time first, then small home/seed/momentum nudges."""
-    base = win_prob(margin, period, is_home)
-    team_seed = safe_int((TEAM_PROFILES.get(team_name) or {}).get("seed"), 8)
-    opp_seed = safe_int((TEAM_PROFILES.get(opp_name) or {}).get("seed"), 8)
-    seed_adj = max(-4, min(4, (opp_seed - team_seed) * 0.8))
-    momentum_adj = 0
+    txt = str(clock or "").strip()
+    parsed = clock_seconds(txt)
+    if parsed is not None:
+        return parsed
     try:
-        if box_df is not None and not box_df.empty:
-            alias = TEAM_ALIASES.get(team_name, "")
-            opp_alias = TEAM_ALIASES.get(opp_name, "")
-            plus = pd.to_numeric(box_df[box_df["Team"] == alias]["+/-"], errors="coerce").fillna(0).max()
-            opp_plus = pd.to_numeric(box_df[box_df["Team"] == opp_alias]["+/-"], errors="coerce").fillna(0).max()
-            momentum_adj = max(-3, min(3, (float(plus) - float(opp_plus)) / 8.0))
-    except Exception:
-        momentum_adj = 0
-    return int(max(1, min(99, round(base + seed_adj + momentum_adj))))
+        if ":" in txt:
+            m, sec = txt.split(":", 1)
+            return float(m) * 60 + float(sec)
+        return float(txt) * 60 if txt else None
+    except ValueError:
+        return None
+
+
+def win_prob(margin, period, is_home, clock=None, final=False):
+    """Daniel AI estimate, 1-99. Without a clock reading, assumes the middle of the period."""
+    from hoops_core import win_probability as wp
+
+    margin = safe_int(margin)
+    if final:
+        return 100 if margin > 0 else 0 if margin < 0 else 50
+    period = max(1, safe_int(period, 1))
+    left = _clock_left_in_period(clock)
+    seconds = wp.seconds_remaining(period, (360 if period <= 4 else 150) if left is None else left)
+    lead = margin if is_home else -margin
+    home = wp.home_win_probability(wp.HOME_EDGE, lead=lead, seconds_left=seconds)
+    return int(max(1, min(99, round(100 * (home if is_home else 1 - home)))))
+
+
+def live_win_probability(team_name, opp_name, margin, period, is_home, box_df=None, clock=None, final=False):
+    """Same estimate everywhere on the page: score, clock and home court."""
+    return win_prob(margin, period, is_home, clock=clock, final=final)
 
 def shot_df_from_pbp(actions, alias):
     rows=[]; rng=np.random.default_rng(17)
@@ -11682,7 +11690,7 @@ def _home_series_win_probability(team_name, hctx, live):
         if phase == "postgame":
             return 100 if margin > 0 else (0 if margin < 0 else 50)
         if phase == "live":
-            return int(win_prob(margin, eff_p, is_home))
+            return int(win_prob(margin, max(eff_p, period), is_home, clock=live.get("gameClock")))
         if phase == "pregame":
             return 50
     if not s:
@@ -14062,7 +14070,7 @@ def _live_gc_path_analysis(team_name, profile, parsed, prob):
         for target in (-15, -10, -5, 0):
             if target > margin:
                 label = f"Cut deficit to {abs(target)}" if target else "Tie the game"
-                rows.append({"Scenario": label, "Model win %": f"{win_prob(target, period, is_home)}%"})
+                rows.append({"Scenario": label, "Model win %": f"{win_prob(target, period, is_home, clock=parsed["clock"])}%"})
         if rows:
             render_fan_stat_table(pd.DataFrame(rows), team_name)
         st.caption(f"The model still gives {nick} a path if stops stack and the margin moves toward even before {opp} can slow the pace.")
@@ -14074,7 +14082,7 @@ def _live_gc_path_analysis(team_name, profile, parsed, prob):
         rows = []
         for target in (10, 15, 20, 25):
             if target > margin:
-                rows.append({"Scenario": f"Grow lead to {target}", "Model win %": f"{win_prob(target, period, is_home)}%"})
+                rows.append({"Scenario": f"Grow lead to {target}", "Model win %": f"{win_prob(target, period, is_home, clock=parsed["clock"])}%"})
         if rows:
             render_fan_stat_table(pd.DataFrame(rows), team_name)
         st.markdown(f"#### What to avoid")
@@ -14290,11 +14298,11 @@ def _render_probability_command(team_name, parsed, prob, box_df=None):
     if margin < 0:
         for target in [-15, -10, -5, 0]:
             if target > margin:
-                scenario_rows.append({"Scenario": f"Cut deficit to {abs(target)}" if target else "Tie the game", "Model win %": f"{win_prob(target, period, is_home)}%", "Margin": target})
+                scenario_rows.append({"Scenario": f"Cut deficit to {abs(target)}" if target else "Tie the game", "Model win %": f"{win_prob(target, period, is_home, clock=parsed["clock"])}%", "Margin": target})
     else:
         for target in [10, 15, 20, 25, 30]:
             if target > margin:
-                scenario_rows.append({"Scenario": f"Grow lead to {target}", "Model win %": f"{win_prob(target, period, is_home)}%", "Margin": target})
+                scenario_rows.append({"Scenario": f"Grow lead to {target}", "Model win %": f"{win_prob(target, period, is_home, clock=parsed["clock"])}%", "Margin": target})
     if scenario_rows:
         render_fan_stat_table(pd.DataFrame(scenario_rows), team_name)
 
@@ -14560,11 +14568,11 @@ def _live_gc_foul_trouble(box_df, team_name, opp_name):
         st.success("No players at 4+ fouls in the current box score feed.")
 
 
-def _live_gc_whatif_panel(favorite_team, margin, period, is_home, base_prob):
+def _live_gc_whatif_panel(favorite_team, margin, period, is_home, base_prob, clock=None):
     st.caption("Quick what-if — adjusts the live win-probability model (not Vegas odds).")
     swing = st.slider("Swing margin for your team (+/− points on the board)", -18, 18, 0, key=f"live_gc_swing_{favorite_team}")
     adj_margin = margin + swing
-    adj_prob = win_prob(adj_margin, period, is_home)
+    adj_prob = win_prob(adj_margin, period, is_home, clock=clock)
     c1, c2 = st.columns(2)
     c1.metric("Model win % (now)", f"{base_prob}%")
     c2.metric("Model win % (what-if)", f"{adj_prob}%", delta=f"{adj_prob - base_prob}")
@@ -14718,7 +14726,7 @@ def _render_live_game_center_previous(favorite_team, profile):
 
         team_section_header("Momentum & win probability", "📈")
         try:
-            prob = win_prob(parsed["margin"], parsed["period"], parsed["is_fav_home"])
+            prob = win_prob(parsed["margin"], parsed["period"], parsed["is_fav_home"], clock=parsed["clock"], final=parsed["phase"] == "postgame")
             c1, c2, c3 = st.columns(3)
             c1.metric("Win probability (model)", f"{prob}%")
             c2.metric("Your margin", f"{parsed['margin']:+d}")
@@ -14741,9 +14749,9 @@ def _render_live_game_center_previous(favorite_team, profile):
 
         with st.expander("What-if swing (model only)", expanded=False):
             try:
-                prob = win_prob(parsed["margin"], parsed["period"], parsed["is_fav_home"])
+                prob = win_prob(parsed["margin"], parsed["period"], parsed["is_fav_home"], clock=parsed["clock"], final=parsed["phase"] == "postgame")
                 _live_gc_whatif_panel(
-                    favorite_team, parsed["margin"], parsed["period"], parsed["is_fav_home"], prob
+                    favorite_team, parsed["margin"], parsed["period"], parsed["is_fav_home"], prob, parsed["clock"]
                 )
             except Exception as exc:
                 st.caption(str(exc))
@@ -14783,7 +14791,7 @@ def _render_live_game_center_previous(favorite_team, profile):
 
         with st.expander("Game storylines", expanded=False):
             try:
-                prob = win_prob(parsed["margin"], parsed["period"], parsed["is_fav_home"])
+                prob = win_prob(parsed["margin"], parsed["period"], parsed["is_fav_home"], clock=parsed["clock"], final=parsed["phase"] == "postgame")
                 for line in game_story(favorite_team, parsed["margin"], prob, box_df):
                     st.write(f"• {line}")
             except Exception as exc:
@@ -14994,11 +15002,7 @@ def mvp_for_game(team_a, team_b, game_num, winner=None):
             name, why = FALLBACK_GAME_MVPS[key]
             if _validate_game_standout_candidate(name, team_a, team_b, win_team):
                 return name, why
-    if win_team:
-        pool = _eligible_standout_players_for_team(win_team)
-        if pool:
-            return pool[0], f"Rotation leader credited for {win_team} in this result."
-    return "", ""
+    return "", ""  # no verified standout for this game: say nothing rather than credit someone
 
 
 def _sanitize_standout_fields(team_a, team_b, game_num, winner, mvp, why):
@@ -15357,21 +15361,8 @@ def _clock_minutes_remaining(clock_txt):
 
 def _manual_win_prob(margin, period, clock_txt, is_home, status):
     status_l = str(status or "").lower()
-    margin = safe_int(margin)
-    if status_l == "final":
-        if margin > 0:
-            return 99
-        if margin < 0:
-            return 1
-        return 50
-    period = max(1, min(4, safe_int(period, 1)))
-    elapsed = (period - 1) * 12 + (12 - _clock_minutes_remaining(clock_txt))
-    progress = max(0.0, min(1.0, elapsed / 48.0))
-    leverage = 1.1 + progress * 4.6
-    home_bonus = 2.0 if is_home else 0.0
-    if status_l == "halftime":
-        leverage = max(leverage, 2.0)
-    return int(max(1, min(99, round(50 + margin * leverage + home_bonus))))
+    clock = "0:00" if status_l == "halftime" else clock_txt
+    return win_prob(margin, 2 if status_l == "halftime" else period, is_home, clock=clock, final=status_l == "final")
 
 
 def _manual_live_override_active():
@@ -15842,7 +15833,8 @@ def _render_live_gc_layer1(team_name, profile, state):
     if state.get("series_text"):
         series_line = state["series_text"]
     prob = live_win_probability(
-        team_name, parsed["opp_name"], parsed["margin"], parsed["period"], parsed["is_fav_home"]
+        team_name, parsed["opp_name"], parsed["margin"], parsed["period"], parsed["is_fav_home"],
+        clock=parsed["clock"], final=parsed["phase"] == "postgame",
     )
     banner = str(state.get("feed_banner") or "").strip()
     priority = state.get("priority")
@@ -16216,8 +16208,9 @@ def _render_live_gc_safe_board(team_name, profile, state, parsed):
         _manual_win_prob(parsed["margin"], parsed["period"], parsed["clock"], parsed["is_fav_home"], parsed["status"])
         if state.get("priority") == "manual"
         else live_win_probability(
-            team_name, parsed["opp_name"], parsed["margin"], parsed["period"], parsed["is_fav_home"]
-        )
+            team_name, parsed["opp_name"], parsed["margin"], parsed["period"], parsed["is_fav_home"],
+        clock=parsed["clock"], final=parsed["phase"] == "postgame",
+    )
     )
     c1, c2, c3 = st.columns([1, 2, 2])
     c1.metric("Win probability", f"{prob}%")
@@ -16683,7 +16676,8 @@ def render_live_game_center(team_name, profile):
         )
 
     prob = live_win_probability(
-        team_name, parsed["opp_name"], parsed["margin"], parsed["period"], parsed["is_fav_home"]
+        team_name, parsed["opp_name"], parsed["margin"], parsed["period"], parsed["is_fav_home"],
+        clock=parsed["clock"], final=parsed["phase"] == "postgame",
     )
 
     if is_pregame:
@@ -17040,8 +17034,24 @@ def _default_franchise_history(team_name):
     return {"context": f"{fan_nick(team_name)} history page uses curated fallback context until a deeper team-specific file is added.", "legends": legends}
 
 
-def franchise_history_data(team_name):
+def _curated_franchise_history(team_name):
     return FRANCHISE_HISTORY_DATA.get(team_name) or _default_franchise_history(team_name)
+
+
+def franchise_history_data(team_name):
+    """Curated board (names, order, commentary) with the NBA's official playoff totals laid over it."""
+    data = _curated_franchise_history(team_name)
+    if _ultra_fast_active() or st.session_state.get("portfolio_demo_mode"):
+        return data
+    from companion.legacy import with_official_totals
+    from hoops_core.provider import default_provider
+    from hoops_core.teams import resolve
+
+    team = resolve(team_name)
+    official = default_provider().franchise(team["id"], playoffs=True) if team else None
+    if not official or not official.ok:
+        return data
+    return {**data, "legends": with_official_totals(data.get("legends") or [], official.data)}
 
 
 def _history_current_names(team_name):
@@ -17378,6 +17388,8 @@ def render_team_history_leaders_page(team_name):
     current_names = _history_current_names(team_name)
     current_entries = [p for p in legends if _is_current_history_player(p["name"], current_names) or p.get("current_watch")]
     _inject_history_leaders_css()
+    if any(not p.get("official") for p in legends):
+        st.caption("Some totals below are our own approximations because official NBA totals were not available for them.")
     render_fan_page_hero(team_name, f"{fan_nick(team_name)} Franchise Playoff Legends", data.get("context", "Franchise history and current-player chase board."), "TEAM HISTORY LEADERS")
     render_page_trust_strip("team_history")
     render_fan_product_shell_open()
@@ -17965,6 +17977,7 @@ def render_dev_lab_page(team_name, profile, page_t0=None):
 # Sidebar
 # ==========================================================
 PAGES={
+    "🏀 My Team Today":"My Team Today",
     "🏠 Home Dashboard":"Home Dashboard",
     "🔴 Live Game Center":"Live Game Center",
     "🏆 Playoff Bracket":"Playoff Bracket",
@@ -18256,7 +18269,7 @@ def main():
     _set_lgc_route_skip_bracket_api(_peek_sidebar_page_key() == "Live Game Center")
     _sidebar_stt = None
     favorite_team = st.sidebar.selectbox(
-        "Choose your 2026 NBA playoff team",
+        "2026 playoffs team (playoff pages)",
         team_keys_sorted,
         key=NBA_TEAM_SELECT_KEY,
         format_func=(lambda tn: _sidebar_team_label(tn, _sidebar_stt)) if _sidebar_stt else _sidebar_team_label,
@@ -18364,14 +18377,14 @@ def main():
         if _last in labels:
             st.session_state[NBA_PAGE_RADIO_KEY] = _last
         else:
-            st.session_state[NBA_PAGE_RADIO_KEY] = "🏠 Home Dashboard"
+            st.session_state[NBA_PAGE_RADIO_KEY] = "🏀 My Team Today"
     if st.session_state.get(NBA_PAGE_RADIO_KEY) not in labels:
         _last = st.session_state.get(NBA_PAGE_RADIO_KEY)
         _mapped = PAGE_LABEL_ALIASES.get(str(_last), str(_last)) if _last else None
         if _mapped in labels:
             st.session_state[NBA_PAGE_RADIO_KEY] = _mapped
         else:
-            st.session_state[NBA_PAGE_RADIO_KEY] = "🏠 Home Dashboard"
+            st.session_state[NBA_PAGE_RADIO_KEY] = "🏀 My Team Today"
     page_label = st.sidebar.radio("Choose page", labels, key=NBA_PAGE_RADIO_KEY)
     st.session_state["_nba_persist_team"] = favorite_team
     st.session_state["page_label_last"] = page_label
@@ -18438,6 +18451,10 @@ def main():
             render_fast_load_page_placeholder(st, page, favorite_team)
         except Exception:
             st.info(f"Fast load — {page} placeholder. Load full content when ready.")
+    elif page == "My Team Today":
+        from companion.ui import render_team_today
+
+        render_team_today(st, network=not _ultra_fast_active())
     elif page == "Home Dashboard":
         render_playoff_command_center(favorite_team)
     elif page == "Playoff Bracket":
