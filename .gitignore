@@ -1,0 +1,4 @@
+# Local runtime state: saved sessions and NBA feed snapshots
+data/
+__pycache__/
+.streamlit/secrets.toml

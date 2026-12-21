@@ -18214,6 +18214,18 @@ def main():
     if pp.is_demo_mode(st):
         pdemo.ensure_global_demo_seed(st)
 
+    from hoops_core import navigation as hoops_nav
+
+    if hoops_nav.choose(st) == hoops_nav.FANTASY:
+        from fantasy.ui import render_fantasy_home
+
+        render_fantasy_home(st)
+        try:
+            autosave_nba_state(st)
+        except Exception:
+            pass
+        return
+
     team_keys_sorted = sorted(TEAM_PROFILES.keys())
 
     st.sidebar.markdown("### Load speed")
