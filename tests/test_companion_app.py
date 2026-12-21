@@ -63,6 +63,9 @@ def test_choice_of_team_is_remembered(app):
     app.selectbox(key="companion_team").select("BOS").run()
     assert not app.exception
     assert app.session_state["companion_profile"]["team"] == "BOS"
+    shown = page_text(app)  # the recorded game: up two with four seconds left
+    assert "Celtics 116, Pistons 114" in shown and "98% chance the Celtics win, up 2 with 4.0 seconds left" in shown
+    assert "100% chance" not in shown
     from nba_persistent_state import build_nba_disk_state
 
     class St:
