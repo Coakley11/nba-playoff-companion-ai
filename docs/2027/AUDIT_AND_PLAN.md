@@ -77,7 +77,7 @@ See also [data suppliers](DATA_SUPPLIERS.md), [settings](SETTINGS.md) and [win p
 
 **Built, waiting for something**
 
-- Private leagues on the hosted app: need the basketball tables (`db/basketball_2027.sql` on the fantasy branch) in a development database. The SQL has not been run anywhere yet.
+- Private leagues on the hosted app: need the basketball tables (`db/basketball_2027.sql` on the fantasy branch) in a hosted development database. The SQL is tested on an isolated PostgreSQL by `db/verify_on_vm.sh`.
 - BALLDONTLIE: needs a free key.
 - AI writing: needs to be switched on, with a key.
 
@@ -88,13 +88,14 @@ See also [data suppliers](DATA_SUPPLIERS.md), [settings](SETTINGS.md) and [win p
 - Playoff odds.
 - Daily lineups. Lineups are weekly.
 
-**Account security, before any public release**
+**Account security**
 
-The six old account tests failed because they predated the July 16 change that made developer tools admin-only. They now test the current rule. While checking, we found that this app grants admin by the first part of an email address, at any domain. Command Center has already replaced that rule; this app needs the same Suite account update.
+Fixed on December 21. This app used to grant admin by the first part of an email address, and any address containing "daniel" or "ariel" opened that person's profile. The account files now match Command Center's dev branch (67e6905): a profile belongs to the first account that signs in with it, and look-alike addresses get a private profile of their own. `tests/test_admin_email_domains.py` covers the attacks.
+
+After deploying, reboot the app once, so no old sign-in code stays in memory.
 
 ## Next
 
 1. A free data key, and the development database.
 2. Injuries and notifications.
 3. A check of the estimate's last two minutes against play-by-play.
-4. The Suite account update.
