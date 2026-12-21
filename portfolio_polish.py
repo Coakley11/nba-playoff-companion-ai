@@ -305,15 +305,23 @@ def render_nba_suite_header(st, *, workspace_label: str = "") -> None:
         logo = nba_hero_logo_html()
     except Exception:
         logo = ""
+    from hoops_core.season import eastern_today, season_for
+
     st.markdown(
         f"""
+        <style>@media (max-width: 640px) {{
+            .pp-nba-hero {{ padding: 12px 14px !important; }}
+            .pp-nba-hero h2 {{ font-size: 1.05rem !important; line-height: 1.25 !important; padding: 0 !important; margin: 0 !important; }}
+            .pp-nba-hero-sub, .pp-nba-hero-meta {{ display: none !important; }}
+            .pp-nba-hero img {{ width: 48px !important; height: 48px !important; }}
+        }}</style>
         <div class="pp-nba-hero{' pp-nba-hero--logo' if logo else ''}">
             {logo}
             <div class="pp-nba-hero-text">
-            <div class="pp-nba-hero-kicker">2026 NBA Playoffs</div>
+            <div class="pp-nba-hero-kicker">{season_for(eastern_today())} NBA season</div>
             <h2>Daniel Cohen NBA Playoff Companion AI</h2>
             <div class="pp-nba-hero-sub">
-                Live game center, playoff tracking, matchup intelligence, and fan-focused analysis.
+                Your team every day: briefings, live games, player legacies and fantasy basketball.
             </div>
             {profile_line}
             </div>

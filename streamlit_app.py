@@ -18256,7 +18256,7 @@ def main():
         help="Fastest startup: demo snapshots and placeholders only — no live API, CDN, or Plotly.",
     )
     _sync_validation_mode_globals()
-    if _validation_mode_active():
+    if _validation_mode_active() and _peek_sidebar_page_key() not in (None, "My Team Today"):
         _render_validation_mode_banner()
 
     try:
