@@ -1,17 +1,17 @@
 """BALLDONTLIE's free plan: every game with its live score, five requests a minute.
 
-Written from the published documentation (nba.balldontlie.io, read 2026-12-20). NOT yet run against the live
-service, because that needs an API key. The free plan has no standings or player statistics; standings are worked
-out from results. Paid plans add box scores, play-by-play and player statistics, to be added here when needed.
+Checked against the live service on 2026-12-21 with a free key. The free plan has no standings, injuries or player
+statistics (they answer 401); standings are worked out from results. Paid plans add box scores, play-by-play and player statistics, to be added here when needed.
 """
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 _URL = "https://api.balldontlie.io/v1/games"
@@ -19,44 +19,58 @@ _LIVE = frozenset({"in_progress", "delayed", "suspended"})
 _OFF = frozenset({"postponed", "canceled", "abandoned"})
 
 
+_DAY = 86400
+
+
+class RateLimited(ConnectionError):
+    """The service said 429: over its limit for this minute."""
+
+
 class RateLimiter:
-    """At most ``limit`` requests a minute. Background work leaves room for live scores."""
+    """At most ``limit`` requests a minute. Background work leaves room for live scores, which need three a minute,
+    and still gets two a minute of its own while people are watching, so the season always finishes loading."""
 
     def __init__(self, limit: int = 5, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self._limit, self._clock, self._sleep = limit, clock, sleep
-        self._times: deque[float] = deque()
+        self._times: deque[tuple[float, bool]] = deque()  # (when, was it background work)
         self._lock = threading.Lock()
 
     def wait(self, *, background: bool = False) -> None:
-        allowed = max(1, self._limit - 2) if background else self._limit
         while True:
             with self._lock:
                 now = self._clock()
-                while self._times and now - self._times[0] >= 60:
+                while self._times and now - self._times[0][0] >= 60:
                     self._times.popleft()
-                if len(self._times) < allowed:
-                    self._times.append(now)
+                behind = sum(b for _, b in self._times)
+                watching = len(self._times) > behind
+                own = max(1, self._limit - 3) if watching else max(1, self._limit - 2)
+                if len(self._times) < self._limit and (not background or behind < own):
+                    self._times.append((now, background))
                     return
-                delay = 60 - (now - self._times[len(self._times) - allowed])
+                delay = 60 - (now - self._times[0][0])
             self._sleep(max(0.05, min(delay, 5)))
+
+    def pause(self, seconds: float) -> None:
+        self._sleep(seconds)
 
 
 def _http_get(url: str, key: str, params: list[tuple[str, str]]) -> dict:
     import requests
 
     response = requests.get(url, headers={"Authorization": key}, params=params, timeout=10)
+    if response.status_code == 429:
+        raise RateLimited("BALLDONTLIE answered 429: too many requests this minute")
     if response.status_code != 200:  # never include headers or the key in the message
         raise ConnectionError(f"BALLDONTLIE answered {response.status_code}")
     return response.json()
 
 
-def _clock(raw: str) -> float | None:
-    try:
-        minutes, seconds = str(raw).strip().split(":")
-        return int(minutes) * 60 + float(seconds)
-    except ValueError:
-        return None
+def _clock(raw: Any) -> float | None:
+    """Seconds left in the period from "3:44", "Q3 3:44" or, in the last minute, "44.1"."""
+    found = re.fullmatch(r"(?:(?:Q|OT)\d*\s+)?(?:(\d{1,2}):)?(\d{1,2}(?:\.\d+)?)", str(raw or "").strip(), re.I)
+    seconds = int(found[1] or 0) * 60 + float(found[2]) if found else None
+    return seconds if seconds is not None and seconds <= 720 else None
 
 
 def normalize(g: dict) -> dict:
@@ -101,14 +115,14 @@ class BallDontLieSupplier:
         if not key:
             raise ValueError("BALLDONTLIE needs an API key (setting balldontlie_key)")
         self._key, self._get, self._limiter = key, get, limiter or RateLimiter()
+        self._whole: dict[str, float] = {}  # when each season was last read in full
 
     def _games(self, params: list[tuple[str, str]], *, background: bool) -> list[dict]:
         out: list[dict] = []
         cursor: Any = None
         for _ in range(40):  # a season is about 14 pages; stop if the cursor never ends
-            self._limiter.wait(background=background)
             extra = [("per_page", "100"), *([("cursor", str(cursor))] if cursor else [])]
-            page = self._get(_URL, self._key, [*params, *extra])
+            page = self._page([*params, *extra], background)
             rows = page.get("data") or []
             out += [normalize(g) for g in rows]
             cursor = (page.get("meta") or {}).get("next_cursor")
@@ -116,8 +130,33 @@ class BallDontLieSupplier:
                 return out
         raise ConnectionError("BALLDONTLIE kept returning more pages than a season has")
 
+    def _page(self, params: list[tuple[str, str]], background: bool) -> dict:
+        for attempt in range(3):
+            self._limiter.wait(background=background)
+            try:
+                return self._get(_URL, self._key, params)
+            except RateLimited:
+                if not background or attempt == 2:  # a page should not wait; loading a season can
+                    raise
+                self._limiter.pause(30)
+        raise AssertionError("unreachable")
+
     def schedule(self, season: str) -> list[dict]:
-        return self._games([("seasons[]", season[:4])], background=True)
+        out = self._games([("seasons[]", season[:4])], background=True)
+        self._whole[season] = time.time()
+        return out
+
+    def refresh_schedule(self, season: str, old: list[dict], read_at: float) -> list[dict]:
+        """Bring a recent copy up to date with one request for the days around now, and the whole season daily."""
+        now = time.time()
+        if now - self._whole.setdefault(season, read_at) > _DAY or now - read_at > _DAY:
+            return self.schedule(season)
+        first = date.fromtimestamp(read_at) - timedelta(days=2)
+        last = date.fromtimestamp(now) + timedelta(days=4)
+        new = self._games([("start_date", first.isoformat()), ("end_date", last.isoformat())], background=True)
+        ids = {g["game_id"] for g in new}
+        kept = [g for g in old if g["game_id"] not in ids and not first <= g["date"] <= last]
+        return sorted([*kept, *new], key=lambda g: (g["date"], g["game_id"]))
 
     def scoreboard(self, day: date) -> list[dict]:
         return self._games([("dates[]", day.isoformat())], background=False)

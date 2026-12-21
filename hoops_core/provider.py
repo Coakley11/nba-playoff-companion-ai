@@ -16,6 +16,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from hoops_core.season import eastern_today, season_for
 from hoops_core.sourced import NotPublished, Sourced
 from hoops_core.suppliers import GAME_CALLS
 from hoops_core.suppliers.nba_stats import clock_seconds  # noqa: F401  (used by the 2026 archive pages)
@@ -94,7 +95,7 @@ class DataHub:
 
     # --- fetching -----------------------------------------------------------------------------------
 
-    def _ask(self, call: str, ttl: float, *args: Any) -> Sourced:
+    def _ask(self, call: str, ttl: float | Callable[[Sourced], float], *args: Any) -> Sourced:
         supplier = self._supplier(call)
         if supplier is None or call not in supplier.offers:
             who = supplier.label if supplier else "The configured data source"
@@ -106,7 +107,7 @@ class DataHub:
             return self._in_background(supplier, call, key, ttl, lock, args)
         with lock:  # one request per key, however many sessions ask at once
             hit = self._cached(supplier, key)
-            if hit and self._clock() - (hit.fetched_at or 0) < ttl:
+            if hit and self._clock() - (hit.fetched_at or 0) < (ttl(hit) if callable(ttl) else ttl):
                 return hit
             return self._fetch(supplier, call, key, hit, args)
 
@@ -125,7 +126,7 @@ class DataHub:
             message = message or f"{supplier.label} is not answering; retrying shortly"
         elif now - failed_at >= self.RETRY_AFTER:
             try:
-                fresh = Sourced(self._send(supplier, call, args), now, supplier.label, recorded=supplier.recorded)
+                fresh = Sourced(self._send(supplier, call, args, hit), now, supplier.label, recorded=supplier.recorded)
                 self._cache[key] = fresh
                 self._failed_at.pop(key, None)
                 if self._snapshots and not supplier.recorded:
@@ -141,7 +142,9 @@ class DataHub:
             self._failed_at[key] = (now, message)
         return replace(hit, stale=True, error=message) if hit else Sourced(None, None, supplier.label, error=message)
 
-    def _send(self, supplier: Any, call: str, args: tuple) -> Any:
+    def _send(self, supplier: Any, call: str, args: tuple, hit: Sourced | None = None) -> Any:
+        if call == "schedule" and hit and hit.data and hasattr(supplier, "refresh_schedule"):
+            return supplier.refresh_schedule(*args, hit.data, hit.fetched_at or 0)
         pause = supplier.pause if self._pause is None else self._pause
         if not pause:
             return getattr(supplier, call)(*args)
@@ -178,10 +181,19 @@ class DataHub:
     # --- games --------------------------------------------------------------------------------------
 
     def schedule(self, season: str) -> Sourced:
-        return self._ask("schedule", 1800, season)
+        over = season < season_for(eastern_today(self.now()))
+        return self._ask("schedule", 7 * 86400 if over else 1800, season)
+
+    def _board_ttl(self, board: Sourced) -> float:
+        """Live scores every 20 seconds. Nothing changes before the next tip-off or once every game is over."""
+        waiting = [g for g in board.data if g["status"] == "scheduled" and not g.get("postponed")]
+        if any(g["status"] == "live" for g in board.data) or any(not g.get("tip_utc") for g in waiting):
+            return 20
+        first = min((g["tip_utc"].timestamp() for g in waiting), default=float("inf"))
+        return max(20, min(600, first - (board.fetched_at or 0)))
 
     def scoreboard(self, day: date) -> Sourced:
-        board = self._ask("scoreboard", 20, day)
+        board = self._ask("scoreboard", self._board_ttl, day)
         if board.ok:
             self._follow(board.data)
         return board
