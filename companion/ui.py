@@ -186,7 +186,16 @@ def _load(source: DataHub) -> dict:
             "standings": source.standings(season), "board": source.scoreboard(day)}
 
 
-def _render_briefing(st: Any, source: DataHub, team: str) -> None:
+def _followed_lines(source: DataHub, players: list[str]) -> list[str]:
+    """This fan's players, so AI writing can talk about them."""
+    if not players or not source.offers("player_totals"):
+        return []
+    totals = source.player_totals(season_for(eastern_today(source.now())))
+    return [f"A player this fan follows: {_player_line(p).replace('**', '')}." for p in totals.data or []
+            if p["player_id"] in players]
+
+
+def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) -> None:
     d = _load(source)
     schedule, standings, board = d["schedule"], d["standings"], d["board"]
     if not schedule.ok and not board.ok:
@@ -218,6 +227,8 @@ def _render_briefing(st: Any, source: DataHub, team: str) -> None:
     told = [brief.headline, *(line.text for line in brief.lines), *(f"This season: {k}" for k in brief.keys)]
     if brief.mode == "postgame" and brief.game:
         told += _render_game_detail(st, source, games, brief.game, team)
+    if ai.available():
+        told += _followed_lines(source, players)
     ai_block(st, f"Talk a {teams.TEAMS[team]['name']} fan through where things stand.", told, "ai_today", question=True)
     if any(line.kind == briefing.ESTIMATE for line in brief.lines):
         st.caption(f"{wp.LABEL}: our own model, from this season's scoring margins, home court, score and clock. "
@@ -271,7 +282,7 @@ def render_team_today(st: Any, source: DataHub) -> None:
 
     @st.fragment(run_every=LIVE_REFRESH_SECONDS)
     def live_block() -> None:
-        _render_briefing(st, source, profile.team)
+        _render_briefing(st, source, profile.team, profile.players)
 
     live_block()
     if source.offers("franchise"):
