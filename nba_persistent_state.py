@@ -198,6 +198,35 @@ def apply_nba_session_defaults(st: Any) -> None:
     ss.pop("_nba_dynamic", None)
 
 
+_ACCOUNT_KEY = "_hoops_account"
+# Everything basketball keeps about a person in the session, besides _PERSIST_KEYS.
+_PERSONAL_KEYS = ("fantasy_mock_draft", "fantasy_saved_drafts", "fantasy_league_id", "fantasy_note", "ami_said", "ami_where", "live_center_game",
+                  "hoops_ai_used", "_suite_activity_sig")
+_PERSONAL_PREFIXES = ("companion_", "ai_", "climb_", "mock_", "room_", "lineup_", "fa_", "tr_", "trade_", "talk_")
+
+
+def start_clean_for_new_account(st: Any) -> bool:
+    """When the signed-in account changes in an open tab, forget the last person's basketball state.
+
+    Runs before saved state is restored, so one person's team, drafts or answers are never shown to, or saved
+    into, another person's account.
+    """
+    from suite_auth import AUTH_USER_ID_KEY, is_auth_enabled
+
+    ss = st.session_state
+    now = str(ss.get(AUTH_USER_ID_KEY) or "") if is_auth_enabled() else "local"
+    before = ss.get(_ACCOUNT_KEY)
+    ss[_ACCOUNT_KEY] = now
+    if before is None or before == now:
+        return False
+    apply_nba_session_defaults(st)
+    clear_nba_startup_restore_flags(st)
+    for key in [str(k) for k in ss.keys()]:
+        if key in _PERSONAL_KEYS or key.startswith(_PERSONAL_PREFIXES):
+            ss.pop(key, None)
+    return True
+
+
 def restore_nba_disk_shell(st: Any) -> bool:
     """Fast disk-only restore for shell widgets — once per session, no cloud round-trip."""
     if st.session_state.get(_DISK_SHELL_KEY):
