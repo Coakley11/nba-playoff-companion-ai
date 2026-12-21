@@ -26,10 +26,27 @@ class Store(Protocol):
 
     def save_if_revision(self, kind: str, key: str, doc: dict, expected: int | None) -> bool: ...
 
-    def keys(self, kind: str) -> list[str]: ...
+    def for_member(self, user: str) -> list[dict]:
+        """Every league this user belongs to."""
+
+    def by_code(self, code: str) -> dict | None:
+        """The league with this invitation code."""
 
 
-class MemoryStore:
+class _Scan:
+    """Finding leagues by looking through them all: fine for tests and one machine."""
+
+    def _leagues(self) -> list[dict]:
+        return [d for d in (self.load("league", k) for k in self.keys("league")) if d]
+
+    def for_member(self, user: str) -> list[dict]:
+        return [d for d in self._leagues() if user in d["members"]]
+
+    def by_code(self, code: str) -> dict | None:
+        return next((d for d in self._leagues() if d["code"] == code), None)
+
+
+class MemoryStore(_Scan):
     def __init__(self) -> None:
         self._docs: dict[tuple[str, str], dict] = {}
         self._lock = threading.Lock()
@@ -51,7 +68,7 @@ class MemoryStore:
             return sorted(k for d, k in self._docs if d == kind)
 
 
-class FileStore:
+class FileStore(_Scan):
     """One JSON file per document. For one machine; a hosted, multi-server league needs the database store."""
 
     def __init__(self, folder: str | Path) -> None:
@@ -142,5 +159,4 @@ def leagues_for(store: Store, user: str) -> list[dict]:
     """Only the leagues this user belongs to, each filtered to what they may see."""
     from fantasy.league import view_for
 
-    docs = (store.load("league", k) for k in store.keys("league"))
-    return [view_for(d, user) for d in docs if d and user in d["members"]]
+    return [view_for(d, user) for d in store.for_member(user) if user in d["members"]]

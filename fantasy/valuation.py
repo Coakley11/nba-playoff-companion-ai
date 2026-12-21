@@ -25,6 +25,11 @@ def build_pool(totals: list[dict], settings: Settings, *, teams: int = 10, min_g
                      "stats": {k: p[k] / p["GP"] for k in _STATS}})
     if not pool:
         return []
+    most: dict[str, int] = {}
+    for p in totals:
+        most[p["team"]] = max(most.get(p["team"], 0), p["GP"])
+    for p in pool:
+        p["availability"] = round(p["GP"] / max(1, most.get(p["team"], p["GP"])), 2)
     for p in pool:
         p["points"] = fantasy_points(p["stats"], settings.weights)
     if settings.scoring == CATEGORIES:

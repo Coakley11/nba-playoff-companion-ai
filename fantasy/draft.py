@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from fantasy.lineup import open_slots, roster_fits
 from fantasy.rules import CATEGORIES, Settings
+from fantasy.strategy import BALANCED, STRATEGIES, plan_value
 from fantasy.valuation import team_profile
 
 WAITING, LIVE, PAUSED, COMPLETE = "waiting", "live", "paused", "complete"
@@ -35,6 +36,7 @@ def new_draft(teams: list[dict], pool: list[dict], settings: Settings) -> dict:
         "pool": pool,
         "picks": [],
         "queues": {i: [] for i in ids},
+        "strategies": {},
         "deadline": None,
         "left": None,
         "revision": 0,
@@ -156,23 +158,43 @@ def set_queue(draft: dict, team_id: str, player_ids: list[str]) -> None:
     _touch(draft)
 
 
+def set_strategy(draft: dict, team_id: str, strategy: str) -> None:
+    if team_id not in draft["queues"]:
+        raise DraftError("That team is not in this draft.")
+    if strategy not in STRATEGIES:
+        raise DraftError("That is not a draft strategy.")
+    draft["strategies"][team_id] = strategy
+    _touch(draft)
+
+
+def set_auto(draft: dict, team_id: str, on: bool) -> None:
+    """Let the app draft for a manager who has to step away."""
+    team = next((t for t in draft["teams"] if t["id"] == team_id), None)
+    if not team:
+        raise DraftError("That team is not in this draft.")
+    team["auto"] = bool(on)
+    _touch(draft)
+
+
 def recommend(draft: dict, team_id: str, limit: int = 5) -> list[dict]:
-    """Best players for this roster now, each with the reasons behind the score."""
+    """Best players for this roster and strategy now, each with the reasons behind the score."""
     settings, mine = _settings(draft), roster(draft, team_id)
     starters = [s for s in settings.slots if s != "BN"]
     open_now = open_slots(mine, starters)
     categories = settings.scoring == CATEGORIES
     profile = team_profile(mine, settings.categories) if categories and mine else {}
-    weak = sorted(profile, key=profile.get)[:3]
-    candidates = []
-    for p in available(draft)[: max(40, limit * 8)]:
-        if can_add(draft, team_id, p):
-            candidates.append(p)
+    given_up = STRATEGIES[draft.get("strategies", {}).get(team_id, BALANCED)]["ignore"]
+    weak = [c for c in sorted(profile, key=profile.get) if c not in given_up][:3]  # never chase what the plan gives up
+    plan = draft.get("strategies", {}).get(team_id, BALANCED)
+    ranked = sorted(available(draft), key=lambda p: (-plan_value(p, plan, settings), p["rank"]))
+    candidates = [p for p in ranked[: max(40, limit * 8)] if can_add(draft, team_id, p)]
     if not candidates:  # only specific positions left: look through everyone
         candidates = [p for p in available(draft) if can_add(draft, team_id, p)]
     out = []
     for p in candidates:
-        score, reasons = p["value"], [f"No. {p['rank']} on the board"]
+        score, reasons = plan_value(p, plan, settings), [f"No. {p['rank']} on the board"]
+        if score > p["value"] + 0.75:
+            reasons.append(f"suits your {STRATEGIES[plan]['name'].lower()} plan")
         fills = [s for s in open_now if len(open_slots(mine + [p], starters)) < len(open_now) and s not in ("UTIL",)]
         natural = next((s for s in fills if s in p["positions"]), None)
         if natural:

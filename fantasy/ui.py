@@ -6,11 +6,14 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from companion.ui import recorded_banner
+from fantasy import ami, backend
 from fantasy import draft as dr
 from fantasy.rules import CATEGORIES, DEFAULT_SLOTS, POINTS, Settings
+from fantasy.strategy import STRATEGIES, choices
 from fantasy.trades import evaluate, lineup_value
 from fantasy.valuation import build_pool, team_profile
-from hoops_core.provider import NBAProvider, default_provider
+from hoops_core.provider import DataHub, default_provider
 from hoops_core.season import eastern_today, season_for
 
 DRAFT, SAVED = "fantasy_mock_draft", "fantasy_saved_drafts"
@@ -111,6 +114,14 @@ def _live(st: Any, draft: dict) -> None:
     if draft["status"] == dr.PAUSED:
         return
 
+    plans = choices(Settings.from_state(draft["settings"]))
+    current = draft["strategies"].get(ME, "balanced")
+    plan = st.selectbox("Your strategy", plans, index=plans.index(current), key="mock_strategy",
+                        format_func=lambda k: STRATEGIES[k]["name"])
+    if plan != current:
+        dr.set_strategy(draft, ME, plan)
+        st.rerun()
+    st.caption(STRATEGIES[plan]["about"])
     st.markdown("#### Draft coach")
     for r in dr.recommend(draft, ME):
         p = r["player"]
@@ -208,17 +219,54 @@ def _trade(st: Any) -> None:
                      hide_index=True, width="stretch")
 
 
-def render_fantasy_home(st: Any, *, provider: NBAProvider | None = None) -> None:
+def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
+    """The AMI tab: about one of your leagues, your mock draft, or players in general."""
+    from companion.ui import ai_block
+    from fantasy import league_ui
+    from fantasy.store import leagues_for
+
+    contexts: dict[str, ami.Context] = {}
+    try:
+        screen = league_ui.Screen(st, source, backend.store(), backend.visitor(st), totals)
+        for g in leagues_for(screen.store, screen.visitor.id):
+            contexts[g["name"]] = league_ui.ami_context(screen, g)
+    except Exception:  # leagues closed or unreachable: the assistant still works without them
+        pass
+    draft = st.session_state.get(DRAFT)
+    if draft:
+        others = {t["name"]: dr.roster(draft, t["id"]) for t in draft["teams"] if t["id"] != ME}
+        contexts["Mock draft"] = ami.Context(Settings.from_state(draft["settings"]), draft["pool"],
+                                             dr.roster(draft, ME), others, draft, ME)
+    contexts["All players"] = ami.Context(Settings(), build_pool(totals, Settings()))
+    where = st.selectbox("About", list(contexts), key="ami_where")
+    with st.form("ami_form"):
+        question = st.text_input("Ask AMI", placeholder=ami.EXAMPLES[0], max_chars=300)
+        sent = st.form_submit_button("Ask")
+    if sent and question.strip():
+        st.session_state["ami_said"] = (question, ami.answer(question, contexts[where]))
+    if said := st.session_state.get("ami_said"):
+        st.markdown(f"**{league_ui.plain(said[0])}**")
+        for text in said[1]:
+            st.markdown(f"- {text}")
+        ai_block(st, "Answer this fantasy basketball question for the manager.", said[1], "ai_ami")
+    st.caption("AMI works from this season's statistics and your rosters. It does not know about injuries.")
+
+
+def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
     st.title("Fantasy Basketball")
     source = provider or default_provider()
-    totals = source.player_totals(season_for(eastern_today()))
+    recorded_banner(st, source)
+    if not source.offers("player_totals"):
+        st.info("Fantasy needs player statistics, and the current data source does not include them.")
+        return
+    totals = source.player_totals(season_for(eastern_today(source.now())))
     if not totals.ok:
         st.error("We could not load this season's player stats, and there is no saved copy yet. Try again in a minute.")
         return
     if totals.stale:
         st.warning("The NBA feed is not answering, so these are the last player stats we saved.")
-    draft_tab, ranks_tab, trade_tab, saved_tab, league_tab = st.tabs(
-        ["Draft simulator", "Player rankings", "Trade analyzer", "Saved drafts", "Leagues"])
+    draft_tab, league_tab, ami_tab, ranks_tab, trade_tab, saved_tab = st.tabs(
+        ["Draft simulator", "Leagues", "Ask AMI", "Player rankings", "Trade analyzer", "Saved drafts"])
     with draft_tab:
         current = st.session_state.get(DRAFT)
         _live(st, current) if current else _setup(st, totals.data)
@@ -233,4 +281,8 @@ def render_fantasy_home(st: Any, *, provider: NBAProvider | None = None) -> None
     with saved_tab:
         _saved(st)
     with league_tab:
-        st.info("Private leagues with friends are being built and are not open yet.")
+        from fantasy.league_ui import render_leagues
+
+        render_leagues(st, source, totals.data)
+    with ami_tab:
+        _ask(st, source, totals.data)

@@ -70,3 +70,85 @@ def test_mock_draft_from_start_to_saved(monkeypatch):
     assert sum(p["team_id"] == "me" and p["source"] == "manual" for p in draft["picks"]) == 13
     app.run()
     assert len(app.session_state["fantasy_saved_drafts"]) == 1  # a rerun does not save it twice
+
+
+def test_friends_draft_and_play_a_season_together(monkeypatch, tmp_path):
+    """Three managers in separate sessions share one league: invite, draft, talk, trade and matchup."""
+    from fantasy import rooms
+
+    monkeypatch.setattr(pv, "_default", provider())
+    monkeypatch.setenv("HOOPS_LEAGUE_STORE", "local")
+    monkeypatch.setenv("HOOPS_LEAGUE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("HOOPS_LEAGUE_DEV_USERS", "on")
+    monkeypatch.delenv("HOOPS_AI", raising=False)
+    page = "import streamlit as st\nfrom fantasy.ui import render_fantasy_home\nrender_fantasy_home(st)"
+
+    def visit(name):
+        at = AppTest.from_string(page, default_timeout=25)
+        at.query_params["dev_user"] = name
+        return at.run()
+
+    def press(at, label):
+        next(b for b in at.button if b.label == label).click().run()
+        assert not at.exception, at.exception
+        return at
+
+    def said(at):
+        return " ".join(str(x.value) for k in (at.markdown, at.success, at.error, at.info, at.caption) for x in k)
+
+    ann = visit("ann")
+    ann.text_input(key="create_team").input("Ann's *Aces*")
+    next(t for t in ann.text_input if t.label == "League name").input("Friday Night")
+    next(x for x in ann.selectbox if x.label == "Teams" and x.key is None).select(4)
+    press(ann, "Create league")
+    from fantasy import backend
+
+    store = backend.store()
+    key = store.keys("league")[0]
+    code = store.load("league", key)["code"]
+    assert code in said(ann)
+    assert "Friday Night" not in said(visit("eve"))
+    bob, cat = visit("bob"), visit("cat")
+    for at, team in ((bob, "Bob Squad"), (cat, "Cat Pack")):
+        next(t for t in at.text_input if t.label == "Invitation code").input(code.lower())
+        at.text_input(key="join_team").input(team)
+        press(at, "Join league")
+        assert "Friday Night" in said(at) and code not in said(at)
+    press(ann.run(), "Open the draft room")
+    press(ann, "Start the draft")
+
+    screens = {"ann": ann, "bob": bob, "cat": cat}
+    members = {u.split(":")[1]: m["team"] for u, m in store.load("league", key)["members"].items()}
+    from fantasy import draft as dr
+
+    for _ in range(3):  # one full round, each manager on their own screen
+        team = dr.on_clock(rooms.load(store, key))["id"]
+        who = next(n for n, t in members.items() if t == team)
+        others = [n for n in screens if n != who]
+        screens[others[0]].run()
+        assert all(b.disabled for b in screens[others[0]].button if b.label == "Draft")
+        at = screens[who].run()
+        next(b for b in at.button if str(b.key).startswith("room_pick_") and b.key != "room_pick_any").click().run()
+        assert not at.exception
+    assert len(rooms.load(store, key)["picks"]) == 3
+
+    def rest(d):
+        for t in d["teams"]:
+            dr.set_auto(d, t["id"], True)
+
+    rooms.act(store, key, rest)
+    for at in screens.values():
+        at.run()
+        at.run()
+        assert not at.exception, at.exception
+    g = store.load("league", key)
+    assert g["status"] == "active" and all(len(r) == 13 for r in g["rosters"].values())
+    assert g["start"] == "2026-12-21"
+    talk = next(t for t in bob.text_input if t.label == "Message")
+    talk.input("<b>hi</b> [x](http://bad)").run()
+    press(bob, "Send")
+    assert r"\<b\>hi\</b\> \[x\]" in said(cat.run())
+    ask = next(t for t in cat.text_input if t.label == "Ask AMI")
+    ask.input("what are my weak categories?")
+    press(cat, "Ask")
+    assert "Thinnest" in said(cat)

@@ -36,7 +36,6 @@ _PERSIST_KEYS = (
     "QA_MODE",
     "ULTRA_FAST_VALIDATION_MODE",
     "HOME_DASH_LIVE_UPDATES",
-    "hoops_experience",
     "fantasy_saved_drafts",
     "manual_live_enabled",
     # Page sub-state
