@@ -23,9 +23,9 @@ Audited 2026-12-20. Basketball `origin/dev` 1d92082. Baseball `origin/dev` 96113
 | Injuries | Read from ESPN's web page, with a small hand-written fallback list |
 | Win probability | Simple formula that ignored the clock |
 | Notifications, news, daily briefing, regular season, fantasy | Missing |
-| Tests | 78 tests, 6 or 7 failing before this work. No tests of basketball logic |
+| Tests | At the start: 78 tests, 6 or 7 failing. No tests of basketball logic |
 
-The six steady failures concern the developer workspace and account ownership (`test_developer_workspace_gating`, `test_portfolio_polish`, `test_workspace_account_ownership`). They are unrelated to this work and still open. A seventh, `test_team_change_round_trip`, failed only when saved state was left over from another run.
+The six steady failures are explained under "Account security" below. A seventh, `test_team_change_round_trip`, failed only when saved state was left over from another run.
 
 ## Data
 
@@ -38,7 +38,7 @@ The six steady failures concern the developer workspace and account ownership (`
 | Licence | NBA.com's terms restrict commercial reuse of its materials. We have no licence. **Get legal advice or a licensed feed before charging money** |
 | ESPN injury page | Page scraping with no agreement. Needs a licensed replacement |
 
-Paid options found in one search, none bought: Goalserve lists $250 a month or $1,500 a year for NBA/NCAA live data; BALLDONTLIE offers live box scores and play-by-play, with $299.99 a month for all sports quoted by a third party; SportsDataIO and Sportradar quote on request. Confirm price and commercial rights in writing.
+First search, since replaced by DATA_SUPPLIERS.md: Goalserve lists $250 a month or $1,500 a year for NBA/NCAA live data; BALLDONTLIE offers live box scores and play-by-play, with $299.99 a month for all sports quoted by a third party; SportsDataIO and Sportradar quote on request. Confirm price and commercial rights in writing.
 
 Sources: [NBA terms](https://www.nba.com/terms), [nba_api](https://github.com/swar/nba_api), [Goalserve](https://www.goalserve.com/en/sport-data-feeds/nba-api/prices), [BALLDONTLIE](https://balldontlie.io), [SportsDataIO](https://sportsdata.io/pricing).
 
@@ -63,36 +63,38 @@ Baseball has about 330 modules. Its rules are sound, but most live-draft modules
 
 Open Baseball defects to avoid copying: a chat message lost as the draft completes, and an occasional stall of the draft timer.
 
-## Built so far (local branches, not pushed)
+## State of the build (December 20, 2026, second pass)
 
-| Branch | Contents |
-|---|---|
-| `feature/basketball-companion-2027` | Shared data layer and win model. My Team Today for all 30 teams, with off-day, pregame, live and postgame briefings. Followed players. Official franchise rankings. Invented numbers removed |
-| `feature/fantasy-basketball-2027` | Draft simulator, rankings, trade analyzer and saved drafts. League engine, tested but not open to users |
-| `integration/basketball-2027` | Both together |
+See also [data suppliers](DATA_SUPPLIERS.md), [settings](SETTINGS.md) and [win probability](WIN_PROBABILITY.md). All work is on local branches: `feature/basketball-companion-2027`, `feature/fantasy-basketball-2027`, and both together on `integration/basketball-2027`. Rollback tags start with `rollback/`.
 
-Rollback point: tag `rollback/dev-1d92082-20261220`.
+**Working**
 
-## Not built
+- One app, Basketball Companion, with NBA Companion and Fantasy Basketball. Old Command Center links still open the right page.
+- My Team Today, Live Game Center, Standings and Legacy Tracker for all 30 teams, in the regular season, playoffs and offseason.
+- Live: score by quarter, estimate, momentum, what it takes, and how often such deficits were really overcome this season.
+- Fantasy: mock drafts, five strategies, rankings, trade analyzer, AMI, and private leagues with shared draft rooms, lineups, waivers, trades, weekly scoring, playoffs and discussion.
+- The 2026 playoff pages, kept as an archive.
 
-- Notifications, news, injuries and expected lineups in the briefing.
-- Live box score, scoring runs and play-by-play during a game. The analysis code exists, but the feed we can reach is empty until the final.
-- Playoff odds. The briefing shows seed and games behind, not a probability.
-- Language-model writing. Briefings are built from templates and facts.
-- Fantasy: hosted leagues, multiplayer draft rooms, weekly lineups and live scoring, and an AI general manager.
-- Moving the 2026 playoff pages to the current season. They still show the 2026 postseason.
+**Built, waiting for something**
 
-## Sequence
+- Private leagues on the hosted app: need the basketball tables (`db/basketball_2027.sql` on the fantasy branch) in a development database. The SQL has not been run anywhere yet.
+- BALLDONTLIE: needs a free key.
+- AI writing: needs to be switched on, with a key.
 
-1. **Now:** decide the data supplier, and review these branches.
-2. **January:** hosted league storage and multiplayer draft room. Injuries and expected lineups in the briefing. Season-independent playoff pages.
-3. **February:** live box score and runs, notifications, optional language-model briefings, weekly fantasy scoring.
-4. **March:** beta, load and memory tests, late-game model check against play-by-play.
-5. **April:** playoff-ready Companion.
-6. **Autumn 2027:** full-season fantasy.
+**Not built**
 
-## Decisions needed from the owner
+- Notifications, news, injuries and expected lineups.
+- Live box score and play-by-play: needs a paid supplier.
+- Playoff odds.
+- Daily lineups. Lineups are weekly.
 
-1. Data supplier and monthly budget.
-2. New tables for leagues and drafts, in a test database first.
-3. Whether to use a paid language model for briefings.
+**Account security, before any public release**
+
+The six old account tests failed because they predated the July 16 change that made developer tools admin-only. They now test the current rule. While checking, we found that this app grants admin by the first part of an email address, at any domain. Command Center has already replaced that rule; this app needs the same Suite account update.
+
+## Next
+
+1. A free data key, and the development database.
+2. Injuries and notifications.
+3. A check of the estimate's last two minutes against play-by-play.
+4. The Suite account update.
