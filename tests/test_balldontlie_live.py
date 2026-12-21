@@ -46,6 +46,12 @@ def test_real_games_are_read_as_they_are():
     assert briefing.tip_text(ahead) == "Mon Dec 21, 10:00 PM ET"
 
 
+def test_only_the_cup_final_is_left_out_of_the_standings():
+    kinds = {s: bdl.normalize({**DONE, "ist_stage": s})["type"] for s in
+             (None, "East Group C", "West Quarterfinal", "East Semifinal", "Championship")}
+    assert kinds.pop("Championship") == "cup_final" and set(kinds.values()) == {"regular"}
+
+
 @pytest.mark.parametrize("raw,seconds", [("5:23", 323), ("Q3 5:23", 323), ("OT1 0:09", 9), ("12:00", 720), ("44.1", 44.1),
                                          ("0:04.5", 4.5), ("", None), (None, None), ("Final", None), ("99:99", None)])
 def test_clock_formats(raw, seconds):
