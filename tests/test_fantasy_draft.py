@@ -160,3 +160,12 @@ def test_trade_evaluation():
     assert not r["legal"] or (r["my_change"] < 0 and r["verdict"] == "Hurts your lineup")
     same = evaluate(a, b, [], [], s)
     assert same["my_change"] == same["their_change"] == 0
+
+
+def test_addable_agrees_with_the_one_by_one_check():
+    d = make(3, auto=False)
+    dr.start(d, 0)
+    while d["status"] == dr.LIVE:
+        team = dr.on_clock(d)["id"]
+        assert dr.addable(d, team) == [p for p in dr.available(d) if dr.can_add(d, team, p)]
+        dr.pick(d, team, dr.addable(d, team)[0]["id"], len(d["picks"]) + 1, 0)
