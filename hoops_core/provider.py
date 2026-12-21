@@ -1,8 +1,7 @@
-"""NBA data access: one place that fetches, normalises, caches and time-stamps.
+"""The one door to NBA data: caches, time-stamps, saves copies, and asks whichever supplier is configured.
 
-Every call returns ``Sourced``: the data, where it came from and when it was fetched. A failed fetch
-returns the last good copy marked ``stale``, or ``data=None`` with ``error`` set. Nothing here invents
-or substitutes values, so a page can always tell "no data" from "zero".
+Every call returns ``Sourced``. A failed fetch returns the last good copy marked ``stale``, or ``data=None`` with
+``error`` set. Nothing here invents or substitutes values, so a page can always tell "no data" from "zero".
 """
 
 from __future__ import annotations
@@ -12,220 +11,14 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from hoops_core import season as season_mod
-
-SOURCE = "stats.nba.com"
-_STATUS = {1: "scheduled", 2: "live", 3: "final"}
-_CLOCK = re.compile(r"PT(\d+)M([\d.]+)S")
-
-
-@dataclass(frozen=True)
-class Sourced:
-    data: Any
-    fetched_at: float | None = None
-    source: str = SOURCE
-    stale: bool = False
-    error: str = ""
-
-    @property
-    def ok(self) -> bool:
-        return self.data is not None
-
-    def age_seconds(self, now: float | None = None) -> float | None:
-        return None if self.fetched_at is None else max(0.0, (now or time.time()) - self.fetched_at)
-
-
-class NotPublished(Exception):
-    """The provider answered, but has no content for this game yet."""
-
-
-def clock_seconds(raw: str) -> float | None:
-    match = _CLOCK.match(str(raw or "").strip())
-    return int(match[1]) * 60 + float(match[2]) if match else None
-
-
-def _parse_utc(raw: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
-def _rows(payload: dict) -> list[dict]:
-    table = payload["resultSets"][0]
-    return [dict(zip(table["headers"], row)) for row in table["rowSet"]]
-
-
-def _side(team: dict, status: str) -> dict:
-    return {
-        "tricode": team.get("teamTricode") or "",
-        "team_id": team.get("teamId"),
-        "wins": team.get("wins"),
-        "losses": team.get("losses"),
-        # The feed reports 0 before tip-off; that is "no score yet", not a score.
-        "score": None if status == "scheduled" else team.get("score"),
-        "periods": [p.get("score") for p in team.get("periods") or []],
-    }
-
-
-def normalize_scoreboard(payload: dict) -> list[dict]:
-    games = []
-    for g in payload["scoreboard"]["games"]:
-        status = _STATUS.get(g.get("gameStatus"), "scheduled")
-        games.append(
-            {
-                "game_id": g["gameId"],
-                "type": season_mod.game_type(g["gameId"]),
-                "status": status,
-                "status_text": str(g.get("gameStatusText") or "").strip(),
-                "period": g.get("period") or 0,
-                "clock_seconds": clock_seconds(g.get("gameClock")),
-                "tip_utc": _parse_utc(g.get("gameTimeUTC")),
-                "home": _side(g["homeTeam"], status),
-                "away": _side(g["awayTeam"], status),
-            }
-        )
-    return games
-
-
-def normalize_schedule(payload: dict) -> list[dict]:
-    games = []
-    for day in payload["leagueSchedule"]["gameDates"]:
-        for g in day["games"]:
-            status = _STATUS.get(g.get("gameStatus"), "scheduled")
-            when = _parse_utc(g.get("gameDateTimeUTC"))
-            day_text = str(g.get("gameDateEst") or "")[:10]
-            games.append(
-                {
-                    "game_id": g["gameId"],
-                    "type": season_mod.game_type(g["gameId"]),
-                    "status": status,
-                    "status_text": str(g.get("gameStatusText") or "").strip(),
-                    "postponed": g.get("postponedStatus") not in (None, "", "N", "A"),
-                    "date": date.fromisoformat(day_text) if day_text else None,
-                    "tip_utc": when,
-                    "arena": g.get("arenaName") or "",
-                    "neutral": bool(g.get("isNeutral")),
-                    "home": _side(g["homeTeam"], status),
-                    "away": _side(g["awayTeam"], status),
-                }
-            )
-    return games
-
-
-def normalize_standings(payload: dict) -> list[dict]:
-    from hoops_core.teams import BY_ID
-
-    out = []
-    for r in _rows(payload):
-        team = BY_ID.get(r["TeamID"])
-        if not team:
-            continue
-        out.append(
-            {
-                "tricode": team["tricode"],
-                "conference": r["Conference"],
-                "rank": r["PlayoffRank"],
-                "wins": r["WINS"],
-                "losses": r["LOSSES"],
-                "games_back": float(r["ConferenceGamesBack"] or 0),
-                "last10": str(r["L10"]).strip(),
-                "home": str(r["HOME"]).strip(),
-                "road": str(r["ROAD"]).strip(),
-                "streak": str(r["strCurrentStreak"]).strip(),
-                "point_diff": r["DiffPointsPG"],
-                # Records when the team wins each of these battles, as the NBA counts them.
-                "when": {"shoots better": str(r["LeadInFGPCT"]).strip(),
-                         "wins the rebounding battle": str(r["LeadInReb"]).strip(),
-                         "commits fewer turnovers": str(r["FewerTurnovers"]).strip()},
-            }
-        )
-    return sorted(out, key=lambda r: (r["conference"], r["rank"]))
-
-
-_TOTALS = ("GP", "MIN", "FGM", "FGA", "FG3M", "FTM", "FTA", "REB", "AST", "STL", "BLK", "TOV", "PTS")
-
-
-def normalize_player_totals(payload: dict, index_payload: dict | None = None) -> list[dict]:
-    """Season totals per player, with the NBA's own position label when the index is supplied."""
-    positions = {r["PERSON_ID"]: r["POSITION"] for r in _rows(index_payload)} if index_payload else {}
-    return [
-        {
-            "player_id": str(r["PLAYER_ID"]),
-            "name": r["PLAYER_NAME"],
-            "team": r["TEAM_ABBREVIATION"],
-            "position": positions.get(r["PLAYER_ID"]) or "",
-            **{k: r[k] or 0 for k in _TOTALS},
-        }
-        for r in _rows(payload)
-    ]
-
-
-def normalize_franchise(payload: dict) -> list[dict]:
-    keys = ("GP", "PTS", "REB", "AST", "STL", "BLK", "FG3M")
-    return [
-        {"player_id": str(r["PERSON_ID"]), "name": r["PLAYER"], "active": bool(r["ACTIVE_WITH_TEAM"]),
-         **{k: int(r[k]) if r[k] is not None else None for k in keys}}
-        for r in _rows(payload)
-    ]
-
-
-def normalize_box(payload: dict) -> dict:
-    game = payload.get("boxScoreTraditional")
-    if not game or not (game.get("homeTeam") or {}).get("players"):
-        raise NotPublished("box score")
-    names = {"PTS": "points", "REB": "reboundsTotal", "AST": "assists", "STL": "steals", "BLK": "blocks",
-             "TOV": "turnovers", "FGM": "fieldGoalsMade", "FGA": "fieldGoalsAttempted",
-             "FG3M": "threePointersMade", "FG3A": "threePointersAttempted", "FTM": "freeThrowsMade",
-             "FTA": "freeThrowsAttempted", "PLUS_MINUS": "plusMinusPoints"}
-
-    def side(team: dict) -> dict:
-        players = []
-        for p in team["players"]:
-            stats = p["statistics"]
-            players.append({"player_id": str(p["personId"]), "name": f"{p['firstName']} {p['familyName']}".strip(),
-                            "MIN": stats.get("minutes") or "", "comment": str(p.get("comment") or "").strip(),
-                            **{k: stats.get(v) for k, v in names.items()}})
-        return {"tricode": team["teamTricode"], "players": players,
-                "totals": {k: (team.get("statistics") or {}).get(v) for k, v in names.items()}}
-
-    return {"game_id": game["gameId"], "home": side(game["homeTeam"]), "away": side(game["awayTeam"])}
-
-
-def normalize_pbp(payload: dict) -> list[dict]:
-    """Scoring events in order: period, seconds left, running score, description."""
-    actions = (payload.get("game") or {}).get("actions")
-    if not actions:
-        raise NotPublished("play-by-play")
-    out = []
-    for a in actions:
-        if a.get("scoreHome") in (None, "") or a.get("scoreAway") in (None, ""):
-            continue
-        home, away = int(a["scoreHome"]), int(a["scoreAway"])
-        if out and (home, away) == (out[-1]["home"], out[-1]["away"]) or not out and home == away == 0:
-            continue
-        out.append({"period": a["period"], "clock_seconds": clock_seconds(a["clock"]) or 0.0, "home": home,
-                    "away": away, "tricode": a.get("teamTricode") or "", "text": a.get("description") or ""})
-    return out
-
-
-def _nba_api_fetch(endpoint: str, timeout: float, **params: Any) -> dict:
-    """Default transport. Parses the raw body: nba_api's own parsers crash on empty game payloads."""
-    import importlib
-
-    module = importlib.import_module(f"nba_api.stats.endpoints.{endpoint.lower()}")
-    request = getattr(module, endpoint)(get_request=False, timeout=timeout, **params)
-    from nba_api.stats.library.http import NBAStatsHTTP
-
-    response = NBAStatsHTTP().send_api_request(
-        endpoint=request.endpoint, parameters=request.parameters, timeout=timeout
-    )
-    return json.loads(response.get_response())
+from hoops_core.sourced import NotPublished, Sourced
+from hoops_core.suppliers import GAME_CALLS
+from hoops_core.suppliers.nba_stats import clock_seconds  # noqa: F401  (used by the 2026 archive pages)
 
 
 def _encode(value: Any) -> str:
@@ -249,10 +42,10 @@ class SnapshotStore:
     def _path(self, key: tuple) -> Path:
         return self.folder / (re.sub(r"[^A-Za-z0-9-]+", "_", "_".join(map(str, key))) + ".json")
 
-    def load(self, key: tuple) -> Sourced | None:
+    def load(self, key: tuple, source: str = "") -> Sourced | None:
         try:
             saved = json.loads(self._path(key).read_text(encoding="utf-8"), object_hook=_decode)
-            return Sourced(saved["data"], float(saved["fetched_at"]))
+            return Sourced(saved["data"], float(saved["fetched_at"]), source)
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
@@ -268,96 +61,188 @@ class SnapshotStore:
             pass  # a read-only disk only costs us the fallback copy
 
 
-class NBAProvider:
-    # stats.nba.com stops answering after bursts, so requests go one at a time with a pause between them.
-    PAUSE = 0.6
+class DataHub:
     RETRY_AFTER = 60
 
-    def __init__(self, fetch: Callable[..., dict] = _nba_api_fetch, clock: Callable[[], float] = time.time,
-                 timeout: float = 8.0, snapshots: SnapshotStore | None = None, pause: float = PAUSE) -> None:
-        self._fetch, self._clock, self._timeout = fetch, clock, timeout
-        self._snapshots, self._pause = snapshots, pause
-        self._line = threading.Lock()
-        self._feed_down_until = float("-inf")
+    def __init__(self, games: Any = None, players: Any = None, *, clock: Callable[[], float] = time.time,
+                 snapshots: SnapshotStore | None = None, pause: float | None = None) -> None:
+        self.games, self.players = games, players
+        self._clock, self._snapshots, self._pause = clock, snapshots, pause
         self._cache: dict[tuple, Sourced] = {}
         self._failed_at: dict[tuple, tuple[float, str]] = {}
         self._locks: dict[tuple, threading.Lock] = {}
         self._guard = threading.Lock()
+        self._lines: dict[str, threading.Lock] = {}
+        self._down_until: dict[str, float] = {}
+        self._working: set[tuple] = set()
+        self._trails: dict[str, list[dict]] = {}
 
-    def _get(self, key: tuple, ttl: float, load: Callable[[], Any]) -> Sourced:
+    def now(self) -> datetime:
+        """The current moment, or the recorded moment when data is being replayed."""
+        return self.games.now() if self.games and self.games.recorded else datetime.now(timezone.utc)
+
+    @property
+    def recorded(self) -> bool:
+        return any(s is not None and s.recorded for s in (self.games, self.players))
+
+    def offers(self, call: str) -> bool:
+        s = self._supplier(call)
+        return s is not None and (call in s.offers or call == "standings")
+
+    def _supplier(self, call: str) -> Any:
+        return self.games if call in GAME_CALLS else self.players
+
+    # --- fetching -----------------------------------------------------------------------------------
+
+    def _ask(self, call: str, ttl: float, *args: Any) -> Sourced:
+        supplier = self._supplier(call)
+        if supplier is None or call not in supplier.offers:
+            who = supplier.label if supplier else "The configured data source"
+            return Sourced(None, None, supplier.label if supplier else "", error=f"{who} does not offer this.")
+        key = (supplier.name, call, *args)
         with self._guard:
             lock = self._locks.setdefault(key, threading.Lock())
+        if call in supplier.background:
+            return self._in_background(supplier, call, key, ttl, lock, args)
         with lock:  # one request per key, however many sessions ask at once
-            now, hit = self._clock(), self._cache.get(key)
-            if hit is None and self._snapshots and (hit := self._snapshots.load(key)):
-                self._cache[key] = hit
-            if hit and now - (hit.fetched_at or 0) < ttl:
+            hit = self._cached(supplier, key)
+            if hit and self._clock() - (hit.fetched_at or 0) < ttl:
                 return hit
-            failed_at, message = self._failed_at.get(key, (float("-inf"), ""))
-            if now < self._feed_down_until:
-                message = message or "the NBA feed is not answering; retrying shortly"
-            elif now - failed_at >= self.RETRY_AFTER:
-                try:
-                    fresh = Sourced(load(), now)
-                    self._cache[key] = fresh
-                    self._failed_at.pop(key, None)
-                    if self._snapshots:
-                        self._snapshots.save(key, fresh)
-                    return fresh
-                except NotPublished as exc:
-                    message = f"not published yet: {exc}"
-                except Exception as exc:  # network, block page, changed payload
-                    message = f"{type(exc).__name__}: {str(exc)[:120]}"
-                    if "timeout" in type(exc).__name__.lower() or "connection" in type(exc).__name__.lower():
-                        # The whole feed is out: other calls should not each wait for their own timeout.
-                        self._feed_down_until = self._clock() + self.RETRY_AFTER
-                self._failed_at[key] = (now, message)
-            return replace(hit, stale=True, error=message) if hit else Sourced(None, None, error=message)
+            return self._fetch(supplier, call, key, hit, args)
 
-    def _call(self, endpoint: str, **params: Any) -> dict:
-        with self._line:
+    def _cached(self, supplier: Any, key: tuple) -> Sourced | None:
+        hit = self._cache.get(key)
+        if hit is None and self._snapshots and not supplier.recorded:
+            hit = self._snapshots.load(key, supplier.label)
+            if hit:
+                self._cache[key] = hit
+        return hit
+
+    def _fetch(self, supplier: Any, call: str, key: tuple, hit: Sourced | None, args: tuple) -> Sourced:
+        now = self._clock()
+        failed_at, message = self._failed_at.get(key, (float("-inf"), ""))
+        if now < self._down_until.get(supplier.name, float("-inf")):
+            message = message or f"{supplier.label} is not answering; retrying shortly"
+        elif now - failed_at >= self.RETRY_AFTER:
             try:
-                return self._fetch(endpoint, self._timeout, **params)
-            finally:
-                time.sleep(self._pause)
+                fresh = Sourced(self._send(supplier, call, args), now, supplier.label, recorded=supplier.recorded)
+                self._cache[key] = fresh
+                self._failed_at.pop(key, None)
+                if self._snapshots and not supplier.recorded:
+                    self._snapshots.save(key, fresh)
+                return fresh
+            except NotPublished as exc:
+                message = f"not published yet: {exc}"
+            except Exception as exc:  # network, block page, changed payload
+                message = f"{type(exc).__name__}: {str(exc)[:120]}"
+                if any(w in type(exc).__name__.lower() for w in ("timeout", "connection")):
+                    # The whole feed is out: other calls should not each wait for their own timeout.
+                    self._down_until[supplier.name] = self._clock() + self.RETRY_AFTER
+            self._failed_at[key] = (now, message)
+        return replace(hit, stale=True, error=message) if hit else Sourced(None, None, supplier.label, error=message)
 
-    def scoreboard(self, day: date, *, ttl: float = 20) -> Sourced:
-        return self._get(("board", day), ttl, lambda: normalize_scoreboard(
-            self._call("ScoreboardV3", game_date=day.isoformat(), league_id="00")))
+    def _send(self, supplier: Any, call: str, args: tuple) -> Any:
+        pause = supplier.pause if self._pause is None else self._pause
+        if not pause:
+            return getattr(supplier, call)(*args)
+        with self._guard:
+            line = self._lines.setdefault(supplier.name, threading.Lock())
+        with line:  # one request at a time, with a gap, for feeds that dislike bursts
+            try:
+                return getattr(supplier, call)(*args)
+            finally:
+                time.sleep(pause)
+
+    def _in_background(self, supplier: Any, call: str, key: tuple, ttl: float, lock: threading.Lock,
+                       args: tuple) -> Sourced:
+        """Return what we have at once and refresh behind the page."""
+        with lock:
+            hit = self._cached(supplier, key)
+            due = not hit or self._clock() - (hit.fetched_at or 0) >= ttl
+            if due and key not in self._working:
+                self._working.add(key)
+
+                def work() -> None:
+                    try:
+                        self._fetch(supplier, call, key, hit, args)
+                    finally:
+                        self._working.discard(key)
+
+                threading.Thread(target=work, daemon=True, name=f"hoops-{call}").start()
+        failure = self._failed_at.get(key)
+        hit = self._cache.get(key) or hit  # the refresh may already have finished
+        if hit:
+            return replace(hit, stale=True, error=failure[1]) if failure else hit
+        return Sourced(None, None, supplier.label, loading=not failure, error=failure[1] if failure else "")
+
+    # --- games --------------------------------------------------------------------------------------
 
     def schedule(self, season: str) -> Sourced:
-        return self._get(("schedule", season), 1800, lambda: normalize_schedule(
-            self._call("ScheduleLeagueV2", season=season)))
+        return self._ask("schedule", 1800, season)
+
+    def scoreboard(self, day: date) -> Sourced:
+        board = self._ask("scoreboard", 20, day)
+        if board.ok:
+            self._follow(board.data)
+        return board
 
     def standings(self, season: str) -> Sourced:
-        return self._get(("standings", season), 900, lambda: normalize_standings(
-            self._call("LeagueStandingsV3", season=season)))
+        """The supplier's own table, or one worked out from results."""
+        if self.games and "standings" in self.games.offers:
+            return self._ask("standings", 900, season)
+        from hoops_core.standings import from_results
 
-    def player_totals(self, season: str) -> Sourced:
-        return self._get(("players", season), 3600, lambda: normalize_player_totals(
-            self._call("LeagueDashPlayerStats", season=season), self._call("PlayerIndex", season=season)))
-
-    def franchise(self, team_id: int, *, playoffs: bool) -> Sourced:
-        params = {"season_type_all_star": "Playoffs"} if playoffs else {}
-        return self._get(("franchise", team_id, playoffs), 21600, lambda: normalize_franchise(
-            self._call("FranchisePlayers", team_id=str(team_id), **params)))
+        games = self.schedule(season)
+        return replace(games, data=from_results(games.data) or None) if games.ok else games
 
     def box_score(self, game_id: str) -> Sourced:
-        return self._get(("box", game_id), 60, lambda: normalize_box(
-            self._call("BoxScoreTraditionalV3", game_id=game_id)))
+        return self._ask("box_score", 60, game_id)
 
     def play_by_play(self, game_id: str) -> Sourced:
-        return self._get(("pbp", game_id), 60, lambda: normalize_pbp(
-            self._call("PlayByPlayV3", game_id=game_id)))
+        return self._ask("play_by_play", 60, game_id)
+
+    def _follow(self, games: list[dict]) -> None:
+        """Remember each score we see in a live game, so momentum works even without play-by-play."""
+        with self._guard:
+            for g in games:
+                if g["status"] != "live" or g["clock_seconds"] is None or g["home"]["score"] is None:
+                    if g["status"] == "final":
+                        self._trails.pop(g["game_id"], None)
+                    continue
+                trail = self._trails.setdefault(g["game_id"], [])
+                now = {"period": g["period"], "clock_seconds": g["clock_seconds"], "home": g["home"]["score"],
+                       "away": g["away"]["score"]}
+                if not trail or trail[-1] != now:
+                    trail.append(now)
+
+    def trail(self, game_id: str) -> list[dict]:
+        """Scores seen so far in a live game: snapshots, not every basket."""
+        with self._guard:
+            return list(self._trails.get(game_id, []))
+
+    # --- players ------------------------------------------------------------------------------------
+
+    def player_totals(self, season: str) -> Sourced:
+        return self._ask("player_totals", 3600, season)
+
+    def player_games(self, season: str, start: date, end: date) -> Sourced:
+        return self._ask("player_games", 900, season, start, end)
+
+    def franchise(self, tricode: str, *, playoffs: bool) -> Sourced:
+        return self._ask("franchise", 21600, tricode, playoffs)
 
 
-_default: NBAProvider | None = None
+_default: DataHub | None = None
+_default_lock = threading.Lock()
 
 
-def default_provider() -> NBAProvider:
+def default_provider() -> DataHub:
     """Process-wide instance, so all sessions share one cache."""
     global _default
-    if _default is None:
-        folder = Path(__file__).resolve().parent.parent / "data" / "nba_snapshots"
-        _default = NBAProvider(snapshots=SnapshotStore(folder))
-    return _default
+    with _default_lock:
+        if _default is None:
+            from hoops_core.suppliers import configured
+
+            folder = Path(__file__).resolve().parent.parent / "data" / "nba_snapshots"
+            _default = DataHub(*configured(), snapshots=SnapshotStore(folder))
+        return _default

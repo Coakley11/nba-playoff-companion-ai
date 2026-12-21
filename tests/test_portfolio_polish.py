@@ -54,7 +54,7 @@ def test_demo_mode_is_capture_and_forces_trust_strip_off():
     st.session_state["portfolio_demo_mode"] = True
     assert is_capture_mode(st)
     assert not show_trust_strip(st)
-    assert show_sidebar_debug(st)
+    assert not show_sidebar_debug(st)  # developer tools are for admin accounts, demo mode or not
 
 
 def test_ensure_global_demo_seed():

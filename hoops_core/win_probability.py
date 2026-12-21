@@ -13,6 +13,7 @@ HOME_EDGE = 2.0
 MARGIN_SD = 14.5
 SHRINK_GAMES = 10
 REGULATION = 48 * 60
+LAST_SHOT = 12  # one possession can still swing the score, however little time shows
 LABEL = "Daniel AI estimate"
 
 
@@ -37,6 +38,6 @@ def home_win_probability(expected: float, *, lead: int = 0, seconds_left: float 
     """Chance the home team wins, given its current lead. Clamped to 0.1%-99.9% while time remains."""
     if seconds_left <= 0:
         return 0.5 if lead == 0 else float(lead > 0)
-    share = seconds_left / REGULATION
+    share = max(seconds_left, LAST_SHOT) / REGULATION
     p = _phi((lead + expected * share) / (MARGIN_SD * math.sqrt(share)))
     return min(0.999, max(0.001, p))
