@@ -63,6 +63,27 @@ def form(rows: list[dict], last: int = 10) -> dict:
     }
 
 
+ROUNDS = ("first round", "conference semifinals", "conference finals", "NBA Finals")
+
+
+def playoff_series(games: list[dict], tricode: str) -> list[dict]:
+    """This team's playoff series in order, from results. A meeting that ended short of four wins was play-in."""
+    grouped: dict[str, list[dict]] = {}
+    for r in results([g for g in games if g["type"] == "playoffs"], tricode):
+        grouped.setdefault(r["opponent"], []).append(r)
+    ahead = {side_of(g, tricode)[1]["tricode"] for g in games
+             if g["type"] == "playoffs" and involves(g, tricode) and g["status"] != "final" and not g["postponed"]}
+    out = []
+    for opponent, rows in sorted(grouped.items(), key=lambda kv: kv[1][0]["date"]):
+        won = sum(r["margin"] > 0 for r in rows)
+        lost = len(rows) - won
+        if max(won, lost) < 4 and opponent not in ahead and rows is not list(grouped.values())[-1]:
+            continue
+        out.append({"opponent": opponent, "wins": won, "losses": lost, "over": max(won, lost) >= 4,
+                    "round": ROUNDS[min(len(out), 3)]})
+    return out
+
+
 def rest_days(rows: list[dict], day: date) -> int | None:
     """Full days off before ``day``: 0 means a back-to-back."""
     earlier = [r["date"] for r in rows if r["date"] < day]

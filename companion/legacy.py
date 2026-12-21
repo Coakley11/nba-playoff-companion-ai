@@ -45,6 +45,29 @@ def climb(rows: list[dict], player_id: str, stat: str) -> dict | None:
             "recorded_since": RECORDED_SINCE.get(stat)}
 
 
+def close_calls(rows: list[dict], playoffs: bool, games: int = 6) -> list[dict]:
+    """Current players about to pass someone in the top 25, or reach a round total, at their usual pace."""
+    out = []
+    for stat, step in (("PTS", 1000), ("AST", 500), ("REB", 500), ("FG3M", 100)):
+        board = leaderboard(rows, stat)
+        for r in (r for r in board if r["active"] and r["games"] and r["total"]):
+            pace = r["total"] / r["games"]
+            c = climb(rows, r["player_id"], stat)
+            nxt = c["next"][0] if c and c["next"] else None
+            where = "playoff " if playoffs else ""
+            if nxt and nxt["rank"] <= 25 and nxt["games_away"] and nxt["games_away"] <= games:
+                out.append({"player": r["name"], "games": nxt["games_away"],
+                            "text": f"{r['name']} needs {nxt['needed']} more to pass {nxt['name']} for No. {nxt['rank']} "
+                                    f"in franchise {where}{STATS[stat]}."})
+            target = (r["total"] // step + 1) * step
+            away = math.ceil((target - r["total"]) / pace)
+            if away <= games:
+                out.append({"player": r["name"], "games": away,
+                            "text": f"{r['name']} is {target - r['total']} short of {target:,} {where}{STATS[stat]} "
+                                    "with this franchise."})
+    return sorted(out, key=lambda m: (m["games"], m["player"]))
+
+
 def compare(rows: list[dict], first_id: str, second_id: str) -> list[dict]:
     """Two players' official totals and per-game numbers with this franchise."""
     people = {r["player_id"]: r for r in rows}

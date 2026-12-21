@@ -9,7 +9,8 @@ from companion import briefing, facts, game_story, legacy, profile  # noqa: E402
 
 NOW = datetime(2026, 12, 21, 3, 42, tzinfo=timezone.utc)  # 10:42 pm ET, December 20
 P = provider()
-SCHEDULE, STANDINGS = P.schedule("s").data, P.standings("s").data
+SCHEDULE, STANDINGS = P.schedule("2026-27").data, P.standings("2026-27").data
+LAST = P.schedule("2025-26").data
 BOARD = P.scoreboard(date(2026, 12, 20)).data
 GAMES = briefing.merge_board(SCHEDULE, BOARD)
 
@@ -61,15 +62,13 @@ def test_postgame_mode():
 def test_pregame_and_off_day_modes():
     nxt = facts.upcoming(SCHEDULE, "NYK", NOW)[0]
     soon = brief("NYK", nxt["tip_utc"] - timedelta(hours=3))
-    assert soon.mode == "pregame" and soon.headline.startswith("Game day: Knicks")
-    assert soon.keys
-    assert soon.home_prob is None  # the fixture has under five Cavaliers games: too few to estimate from
-    full = next(g for g in facts.upcoming(SCHEDULE, "NYK", NOW)
-                if {g["home"]["tricode"], g["away"]["tricode"]} <= {"NYK", "BOS", "PHX", "MEM"})
-    b = brief("NYK", full["tip_utc"] - timedelta(hours=3), [g for g in GAMES if g["status"] == "final"] + [full])
-    assert 0.05 < b.home_prob < 0.95 and "Daniel AI estimate" in text(b)
-    gap = brief("NYK", nxt["tip_utc"] - timedelta(hours=20), [g for g in GAMES if g["status"] != "final"])
-    assert gap.mode == "off_day"
+    assert soon.mode == "pregame" and soon.headline.startswith("Game day: Knicks") and soon.keys
+    assert 0.05 < soon.home_prob < 0.95 and "Daniel AI estimate" in text(soon)
+    early = [g for g in GAMES if g["status"] == "final" and g["date"] < date(2026, 10, 26)] + [nxt]
+    few = brief("NYK", nxt["tip_utc"] - timedelta(hours=3), early)
+    assert few.home_prob is None  # too few games to estimate from
+    gap = brief("NYK", datetime(2026, 12, 20, 12, tzinfo=timezone.utc))
+    assert gap.mode == "off_day" and gap.headline.startswith("Next up")
 
 
 def test_no_data_invents_nothing():
@@ -101,14 +100,14 @@ def test_runs_lead_changes_and_turning_points():
     assert [(r["side"], r["points"]) for r in game_story.scoring_runs(e)] == [("home", 9)]
     assert game_story.active_run(e)["points"] == 9
     assert game_story.active_run([]) is None
-    real = P.play_by_play("g").data
+    real = P.play_by_play("0022600402").data
     points = game_story.turning_points(real, 0)
     assert len(points) == 3 and points == sorted(points, key=lambda s: s["at"])
     assert game_story.clock_text(5, 61) == "OT 1:01"
 
 
 def test_brunson_official_climb():
-    rows = P.franchise(1, playoffs=True).data
+    rows = P.franchise("NYK", playoffs=True).data
     me = next(r for r in rows if r["name"] == "Jalen Brunson")
     c = legacy.climb(rows, me["player_id"], "PTS")
     assert (c["rank"], c["total"], c["games"]) == (3, 1796, 61)
@@ -127,7 +126,70 @@ def test_ties_share_a_rank_and_unrecorded_stats_are_left_out():
 
 
 def test_official_totals_replace_hand_entered_ones():
-    rows = P.franchise(1, playoffs=True).data
+    rows = P.franchise("NYK", playoffs=True).data
     out = legacy.with_official_totals([{"name": "Jalen Brunson", "pts": 760, "why": "w"}, {"name": "Nobody", "pts": 5}], rows)
     assert (out[0]["pts"], out[0]["official"], out[0]["why"]) == (1796, True, "w")
     assert (out[1]["pts"], out[1]["official"]) == (5, False)
+
+
+def live_game(us, them, period, clock, quarters_us, quarters_them):
+    g = next(g for g in GAMES if g["game_id"] == "0022600407")
+    return {**g, "status": "live", "period": period, "clock_seconds": clock,
+            "home": {**g["home"], "score": us, "periods": quarters_us},
+            "away": {**g["away"], "score": them, "periods": quarters_them}}
+
+
+def test_a_losing_team_gets_honest_encouragement():
+    def say(*a, **k):
+        g = live_game(*a)
+        return text(briefing.build("BOS", GAMES, STANDINGS, NOW, focus=g, **k))
+
+    close = say(80, 84, 4, 700.0, [20, 30, 29, 1], [22, 30, 30, 2])
+    assert "very much a game" in close and "Teams down 1 to 4 after three quarters" in close
+    gone = say(70, 95, 4, 300.0, [20, 20, 20, 10], [30, 30, 25, 10])
+    assert "rare comeback" in gone and "0 of 62" in gone and "very much a game" not in gone
+    assert "What it takes: outscore the Pistons by 26" in gone
+
+
+def test_momentum_comes_from_seen_scores():
+    ev = [{"period": 3, "clock_seconds": c, "home": h, "away": a} for c, h, a in ((600, 60, 70), (480, 66, 70), (360, 74, 72))]
+    assert game_story.recent_swing(ev) == {"home": 14, "away": 2, "seconds": 240}
+    assert game_story.recent_swing(ev[:1]) is None
+    assert game_story.recent_swing([ev[0], {**ev[0], "clock_seconds": 550}]) is None
+    g = live_game(74, 72, 3, 360.0, [20, 30, 24], [30, 30, 12])
+    out = text(briefing.build("BOS", GAMES, STANDINGS, NOW, focus=g, events=ev))
+    assert "the Celtics have won the last 4 minutes of play 14-2" in out
+
+
+def test_playoffs_and_offseason_with_the_real_2026_postseason():
+    s = facts.playoff_series(LAST, "NYK")
+    assert [(x["opponent"], x["wins"], x["losses"]) for x in s] == [("ATL", 4, 2), ("PHI", 4, 0), ("CLE", 4, 0), ("SAS", 4, 1)]
+    assert s[-1]["round"] == "NBA Finals"
+    summer = briefing.build("NYK", LAST, [], datetime(2026, 7, 10, tzinfo=timezone.utc))
+    assert summer.mode == "offseason" and "won the NBA championship" in text(summer)
+    before = [g for g in LAST if g["date"] < date(2026, 6, 8)] + [
+        {**g, "status": "scheduled", "home": {**g["home"], "score": None}, "away": {**g["away"], "score": None}}
+        for g in LAST if g["date"] >= date(2026, 6, 8)]
+    during = briefing.build("NYK", before, STANDINGS, datetime(2026, 6, 8, 12, tzinfo=timezone.utc))
+    assert "NBA Finals: " in text(during) and "Playoff picture" not in text(during)
+    fall = [{**g, "status": "scheduled", "home": {**g["home"], "score": None}, "away": {**g["away"], "score": None}}
+            for g in SCHEDULE]
+    b = briefing.build("CHA", fall, [], datetime(2026, 9, 1, tzinfo=timezone.utc), last_season=("2025-26", LAST))
+    assert b.mode == "offseason" and "until the Hornets season opener" in b.headline and "in 2025-26" in text(b)
+
+
+def test_every_team_has_a_briefing_in_every_phase():
+    from hoops_core.teams import TEAMS
+
+    for t in TEAMS:
+        for games, now in ((GAMES, NOW), (LAST, datetime(2026, 7, 10, tzinfo=timezone.utc)),
+                           (LAST, datetime(2026, 4, 22, 23, tzinfo=timezone.utc))):
+            b = briefing.build(t, games, STANDINGS, now)
+            assert b.headline and b.lines, (t, now)
+
+
+def test_legacy_watch_counts_from_official_totals():
+    calls = legacy.close_calls(P.franchise("NYK", playoffs=True).data, True)
+    assert any(c["text"] == "Jalen Brunson needs 132 more to pass Walt Frazier for No. 2 in franchise playoff points."
+               for c in calls)
+    assert all(1 <= c["games"] <= 6 for c in calls)

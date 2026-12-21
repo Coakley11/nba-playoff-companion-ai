@@ -1,25 +1,21 @@
-"""Real NBA responses from 2026-12-20, trimmed. Lets every test run without the network."""
+"""Real NBA responses from 2026-12-20, replayed so tests never need the network."""
 
 import json
-from pathlib import Path
 
-from hoops_core.provider import NBAProvider
-
-_DIR = Path(__file__).parent / "fixtures"
-_FILES = {
-    "ScheduleLeagueV2": "schedule", "ScoreboardV3": "scoreboard", "LeagueStandingsV3": "standings",
-    "LeagueDashPlayerStats": "players", "PlayerIndex": "player_index", "FranchisePlayers": "franchise_playoffs_nyk",
-    "PlayByPlayV3": "pbp", "BoxScoreTraditionalV3": "box",
-}
+from hoops_core.provider import DataHub
+from hoops_core.suppliers.nba_stats import NBAStatsSupplier
+from hoops_core.suppliers.recorded import FOLDER, RecordedSupplier
 
 
 def load(name: str) -> dict:
-    return json.loads((_DIR / f"{name}.json").read_text(encoding="utf-8"))
+    return json.loads((FOLDER / f"{name}.json").read_text(encoding="utf-8"))
 
 
 def fetch(endpoint, timeout, **params):
-    return load(_FILES[endpoint])
+    return RecordedSupplier()._replay(endpoint, timeout, **params)
 
 
-def provider(**kwargs) -> NBAProvider:
-    return NBAProvider(fetch=kwargs.pop("fetch", fetch), pause=0, **kwargs)
+def provider(fetch=None, **kwargs) -> DataHub:
+    """Recorded data, or a stand-in for the live NBA.com supplier when ``fetch`` is given."""
+    supplier = NBAStatsSupplier(fetch=fetch) if fetch else RecordedSupplier()
+    return DataHub(supplier, supplier, pause=0, **kwargs)

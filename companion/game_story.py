@@ -57,6 +57,27 @@ def active_run(events: list[dict], minimum: int = 6) -> dict | None:
     return None
 
 
+def elapsed(event: dict) -> float:
+    """Seconds of game time played."""
+    p = event["period"]
+    return (min(p, 5) - 1) * 720 + max(0, p - 5) * 300 + (720 if p <= 4 else 300) - event["clock_seconds"]
+
+
+def recent_swing(events: list[dict], minutes: float = 4.0) -> dict | None:
+    """Points each side scored over about the last ``minutes`` of game time.
+
+    Works on play-by-play or on scores seen a few times a minute. None until at least two minutes are covered.
+    """
+    if len(events) < 2:
+        return None
+    end = elapsed(events[-1])
+    start = max((e for e in events[:-1] if end - elapsed(e) >= minutes * 60), key=elapsed, default=events[0])
+    span = end - elapsed(start)
+    if span < 120 or span > minutes * 60 * 2:
+        return None
+    return {"home": events[-1]["home"] - start["home"], "away": events[-1]["away"] - start["away"], "seconds": span}
+
+
 def probability_track(events: list[dict], expected_margin: float) -> list[dict]:
     """Our estimate of the home team's chance after every score."""
     return [

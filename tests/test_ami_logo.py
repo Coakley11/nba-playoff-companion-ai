@@ -58,5 +58,5 @@ class BasketballWiringTests(unittest.TestCase):
         pp.render_nba_suite_header(st, workspace_label="Daniel")
         out = st.markdown.call_args[0][0]
         self.assertIn('alt="Basketball Companion logo"', out)
-        self.assertIn("Daniel Cohen NBA Playoff Companion AI", out)
+        self.assertIn("Basketball Companion", out)
         self.assertIn("Active profile: Daniel", out)

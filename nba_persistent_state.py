@@ -1,4 +1,4 @@
-"""Disk + cloud persistence for NBA Playoff Companion."""
+"""Disk + cloud persistence for Basketball Companion."""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ _WORKSPACE_DEFAULT_TEAMS: dict[str, str] = {
 _PERSIST_KEYS = (
     "favorite_team_sidebar",
     "companion_profile",
+    "companion_page",
+    "hoops_experience",
     "page_override",
     "page_label_last",
     "USE_DEMO_BACKUP",

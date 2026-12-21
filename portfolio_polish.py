@@ -293,7 +293,7 @@ def render_hero_banner(st, title: str, subtitle: str) -> None:
 
 
 def render_nba_suite_header(st, *, workspace_label: str = "") -> None:
-    """Polished suite header card for NBA Playoff Companion."""
+    """Suite header card for Basketball Companion."""
     profile = html.escape(str(workspace_label or "").strip())
     profile_line = (
         f'<div class="pp-nba-hero-meta">Active profile: {profile}</div>'
@@ -319,7 +319,7 @@ def render_nba_suite_header(st, *, workspace_label: str = "") -> None:
             {logo}
             <div class="pp-nba-hero-text">
             <div class="pp-nba-hero-kicker">{season_for(eastern_today())} NBA season</div>
-            <h2>Daniel Cohen NBA Playoff Companion AI</h2>
+            <h2>Basketball Companion</h2>
             <div class="pp-nba-hero-sub">
                 Your team every day: briefings, live games, player legacies and fantasy basketball.
             </div>
