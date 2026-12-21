@@ -94,8 +94,24 @@ Fixed on December 21. This app used to grant admin by the first part of an email
 
 After deploying, reboot the app once, so no old sign-in code stays in memory.
 
+## Development candidate, December 21
+
+`integration/basketball-2027` holds everything. Tested on the existing Google Cloud VM with recorded data:
+
+- The full automated suite, and the league tables on an isolated PostgreSQL 16 whose downloads were checked against published checksums. Covered: membership, commissioner rights, two people acting at once, private leagues, refused browser access, forged keys, and data surviving a restart.
+- Desktop and phone browsers: every page, the late-game estimate, and a two-person draft through to the season.
+
+**To deploy to Dev, with the owner's approval**
+
+1. In the Dev app's secrets: `admin_emails` under `[suite_activity]`, and `balldontlie_key` under `[basketball]`.
+2. Push the candidate to `dev`, then reboot the app once so no old sign-in code stays in memory.
+3. Check while signed out, then signed in as the owner, then signed in as an ordinary account.
+4. To go back: redeploy commit 1d92082. That brings back the admin email problem, so use it only briefly.
+
+Private leagues stay closed on the hosted app until the tables exist in a hosted development project and `league_store` is set.
+
 ## Next
 
-1. A free data key, and the development database.
+1. A free data key, and a hosted development project for the league tables.
 2. Injuries and notifications.
 3. A check of the estimate's last two minutes against play-by-play.
