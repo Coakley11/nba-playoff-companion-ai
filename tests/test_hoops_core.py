@@ -111,6 +111,7 @@ def test_probability_moves_the_right_way(lead):
 def test_probability_limits():
     assert wp.home_win_probability(0, lead=5, seconds_left=10) > 0.99
     assert wp.home_win_probability(0, lead=1, seconds_left=0) == 1.0
+    assert 0.75 < wp.home_win_probability(0, lead=1, seconds_left=2) < 0.95
     assert wp.home_win_probability(9, lead=0, seconds_left=0) == 0.5
     assert wp.seconds_remaining(4, 30) == 30 and wp.seconds_remaining(1, 720) == 2880
     assert wp.seconds_remaining(5, 300) == 300

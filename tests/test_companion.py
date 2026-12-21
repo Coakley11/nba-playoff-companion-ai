@@ -47,6 +47,11 @@ def test_live_mode_uses_the_live_clock():
     assert d.headline == "Pistons 114, Celtics 116" and "down 2" in text(d)
 
 
+def test_an_unfinished_game_is_never_certain():
+    assert [briefing.chance_text(p) for p in (0.999, 0.001, 0.984)] == ["over 99%", "under 1%", "98%"]
+    assert "100%" not in text(brief("BOS")) and "0% chance" not in text(brief("DET")).replace("10%", "")
+
+
 def test_postgame_mode():
     b = brief("PHX")
     assert b.mode == "postgame" and b.headline.startswith("Suns win, 105-96 at the Grizzlies")
