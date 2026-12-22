@@ -47,6 +47,15 @@ def test_the_last_minute_of_a_quarter_has_a_clock_and_an_estimate():
     assert any(" chance the Lakers win" in line.text for line in b.lines)
 
 
+def test_halftime_as_sent_live_is_halftime_with_an_estimate():
+    """Seen live on 2026-12-21: status "2nd Qtr", time "Half". It was read as no clock and no estimate."""
+    g = bdl.normalize({**playing(LAKERS, 2, "Half", "2nd Qtr", (65, 58)), "home_q3": 0, "visitor_q3": 0})
+    assert (g["status_text"], g["clock_seconds"]) == ("Halftime", 0.0)
+    b = briefing.build("LAL", [g], [], NOON, focus=g)
+    assert any(" chance the Lakers win, up 7 with 24:00 left" in line.text for line in b.lines)
+    assert ui._game_label(g, "LAL").endswith("(Halftime)")
+
+
 def test_real_games_are_read_as_they_are():
     done, ahead = bdl.normalize(DONE), bdl.normalize(LAKERS)
     assert done["status"] == "final" and sum(done["home"]["periods"]) == done["home"]["score"]
