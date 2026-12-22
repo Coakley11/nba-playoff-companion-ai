@@ -13,7 +13,9 @@ def season(team, year):
 
 def test_famous_seasons_come_out_right():
     bulls = season("CHI", 1995)
-    assert (bulls.wins, bulls.losses, bulls.champion, bulls.label) == (72, 10, True, "1995-96")
+    # The archive has no 1995-96 playoff games, so the title is not claimed; the next two are there.
+    assert (bulls.wins, bulls.losses, bulls.champion, bulls.playoffs, bulls.label) == (72, 10, False, "missing", "1995-96")
+    assert season("CHI", 1996).champion and season("CHI", 1997).champion
     warriors = season("GSW", 2015)
     assert (warriors.wins, warriors.losses, warriors.playoffs) == (73, 9, "lost in the Finals")
     assert season("LAL", 1971).wins == 69 and season("LAL", 1971).champion
