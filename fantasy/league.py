@@ -332,7 +332,7 @@ def computer_pickups(league: dict, players: dict, now: float, week: int, margin:
     done, moves = league.setdefault("computer_moves", {}), 0
     taken = {p for r in league["rosters"].values() for p in r}
     free = sorted((p for p in players if p not in taken and not _on_waivers(league, p, now)),
-                  key=lambda p: -players[p].get("value", 0))[:12]
+                  key=lambda p: -players[p].get("value", 0))  # all of them: the best one who fits the roster
     for team in sorted(computer_teams(league)):
         if done.get(team) == week:
             continue
