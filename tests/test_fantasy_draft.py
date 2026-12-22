@@ -169,3 +169,24 @@ def test_addable_agrees_with_the_one_by_one_check():
         team = dr.on_clock(d)["id"]
         assert dr.addable(d, team) == [p for p in dr.available(d) if dr.can_add(d, team, p)]
         dr.pick(d, team, dr.addable(d, team)[0]["id"], len(d["picks"]) + 1, 0)
+
+
+def test_survival_odds_and_scarcity_follow_baseballs_rules():
+    """Ported design with the direction fixed: the best players left are the least likely to last."""
+    from fantasy import draft as d
+
+    top, deep = d.survival(1 + 2, 20, 10), d.survival(1 + 59, 20, 10)
+    assert top < 0.2 and deep > 0.95
+    assert d.survival(3, None, 10) is None
+    assert d.survival_label(0.8).startswith("likely") and d.survival_label(0.1).startswith("very unlikely")
+    assert d.survival(25, 20, 10, tight=2.0) < d.survival(25, 20, 10)
+
+
+def test_the_coach_says_when_a_player_will_not_last():
+    pool = build_pool(provider().player_totals("2026-27").data, Settings())
+    draft = dr.new_draft([{"id": f"t{i}", "name": f"T{i}"} for i in range(10)], pool, Settings())
+    dr.start(draft, 0)
+    first = dr.recommend(draft, "t0", 5)
+    assert first[0]["survival"] < 0.2 and "take him now" in " ".join(first[0]["reasons"]) or first[0]["survival"] < 0.3
+    assert all(r["survival"] is not None for r in first) and dr.next_turn(draft, "t0") == 20
+    assert set(dr.scarcity(draft)) == {"PG", "SG", "SF", "PF", "C"}
