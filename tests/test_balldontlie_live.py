@@ -194,3 +194,9 @@ def test_a_late_game_stays_on_screen_after_midnight_eastern():
 
     ui._load(Source())
     assert asked == [date(2026, 12, 21)] and ui.LATE_GAMES == timedelta(hours=5)
+
+
+def test_the_game_picker_text_does_not_change_during_a_game():
+    early, later = bdl.normalize(playing(LAKERS, 1, "9:00", "1st Qtr", (10, 8))), bdl.normalize(playing(LAKERS))
+    assert ui._pick_label(early, "LAL") == ui._pick_label(later, "LAL") == "★ Pacers at Lakers, Mon Dec 21, 10:00 PM ET"
+    assert "70" in ui._game_label(later, "LAL")  # the list of today's games still shows the score

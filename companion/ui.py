@@ -309,6 +309,13 @@ def _game_label(g: dict, team: str) -> str:
     return f"{star}{away} {g['away']['score']}, {home} {g['home']['score']} ({clock})"
 
 
+def _pick_label(g: dict, team: str) -> str:
+    """The game picker shows only what never changes during a game: a picker that stays open keeps its first text."""
+    away, home = teams.nickname(g["away"]["tricode"]), teams.nickname(g["home"]["tricode"])
+    star = "★ " if facts.involves(g, team) else ""
+    return f"{star}{away} at {home}" + (f", {briefing.tip_text(g)}" if g.get("tip_utc") else "")
+
+
 def _render_board(st: Any, source: DataHub, team: str) -> None:
     d = _load(source)
     board, schedule = d["board"], d["schedule"]
@@ -323,7 +330,7 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
     order = {"live": 0, "scheduled": 1, "final": 2}
     known.sort(key=lambda g: (not facts.involves(g, team), order[g["status"]], g["game_id"]))
     by_id = {g["game_id"]: g for g in known}
-    chosen = st.selectbox("Game", list(by_id), key="live_center_game", format_func=lambda i: _game_label(by_id[i], team))
+    chosen = st.selectbox("Game", list(by_id), key="live_center_game", format_func=lambda i: _pick_label(by_id[i], team))
     if board.stale:
         st.warning(f"These scores are from {age_text(board)}. Games in progress have moved on since.")
     games = briefing.merge_board(schedule.data or [], board.data)
