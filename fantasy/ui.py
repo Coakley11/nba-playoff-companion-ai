@@ -101,12 +101,24 @@ def compact(draft: dict, saved_at: str) -> dict:
 
 
 def _setup(st: Any, totals: list[dict]) -> None:
+    from fantasy import look
     from fantasy.practice_mode import is_practice
 
+    look.section(st, "draft", "🎯", "Draft simulator",
+                 "Snake or auction against computer teams. About half draft for value; the rest follow a plan.")
     if is_practice(p["player_id"] for p in totals[:1]):
         st.markdown("Practise against computer teams. Every player here is invented (practice mode).")
     else:
         st.markdown("Practise against computer teams that draft from this season's real stats.")
+    box = st.container(border=True)
+    with box:
+        _setup_form(st, totals)
+    _lab(st, totals)
+
+
+def _setup_form(st: Any, totals: list[dict]) -> None:
+    from fantasy import strategy_lab
+
     kind = st.radio("Draft type", ("snake", "auction"), horizontal=True, key="mock_kind",
                     format_func={"snake": "Snake", "auction": "Auction (virtual budget)"}.get)
     a, b, c, d = st.columns(4)
@@ -127,9 +139,62 @@ def _setup(st: Any, totals: list[dict]) -> None:
         except dr.DraftError as exc:
             st.error(str(exc))
             return
+        if kind == "snake":
+            strategy_lab.give_styles(draft, settings)  # computer teams draft in different ways
         (auction.start if kind == "auction" else dr.start)(draft, time.time())
         st.session_state[DRAFT] = draft
         st.rerun()
+
+
+def _lab(st: Any, totals: list[dict]) -> None:
+    """Strategy lab: every chosen strategy drafts from the same seats and plays the same simulated seasons."""
+    from fantasy import look, strategy_lab
+
+    look.section(st, "draft", "🧪", "Strategy lab",
+                 "Which draft strategy wins most? Each one drafts against the computer teams, then plays full "
+                 "simulated seasons.")
+    teams = st.session_state.get("mock_teams", 10)
+    scoring = st.session_state.get("mock_scoring", CATEGORIES)
+    settings = Settings(scoring=scoring)
+    plans = choices(settings)
+    with st.container(border=True):
+        a, b = st.columns([3, 1])
+        picked = a.multiselect("Strategies to compare", plans, default=plans, key=f"lab_plans_{scoring}",
+                               format_func=lambda k: STRATEGIES[k]["name"])
+        runs = b.selectbox("Seasons each", (2, 3, 4, 6), index=1, key="lab_runs")
+        st.caption(f"Uses the draft settings above: {teams} teams, {SCORING[scoring].lower()} scoring. Your team "
+                   "is managed the way the computer teams are, so only the draft differs.")
+        if st.button("Run the strategy lab", key="lab_run", disabled=not picked):
+            bar = st.progress(0.0, text="Drafting and playing simulated seasons…")
+            rows = strategy_lab.run(build_pool(totals, settings, teams=teams), settings, teams, list(picked), runs,
+                                    lambda f: bar.progress(f, text="Drafting and playing simulated seasons…"))
+            bar.empty()
+            st.session_state["lab_result"] = {"teams": teams, "scoring": scoring, "runs": runs, "rows": rows}
+    _lab_result(st)
+
+
+def _lab_result(st: Any) -> None:
+    from fantasy import look
+
+    res = st.session_state.get("lab_result")
+    if not res or not res["rows"]:
+        return
+    best, teams = res["rows"][0], res["teams"]
+    look.answer_card(st, "Strategy lab · simulated",
+                     f"{best['name']} did best: average place {best['finish']:g} of {teams}.",
+                     f"{res['runs']} simulated seasons per strategy, {teams} teams, "
+                     f"{SCORING[res['scoring']].lower()} scoring. Simulated games, not real NBA results.", "good")
+    look.ranked_list(st, [{"rank": i, "title": r["name"],
+                           "detail": f"Playoffs {r['playoffs']:.0%} · titles {r['titles']} · "
+                                     f"average record {r['wins']:g}–{r['losses']:g}",
+                           "value": f"{r['finish']:g}"} for i, r in enumerate(res["rows"], 1)])
+    st.caption("Ranked by average place (lower is better). Every lab game is simulated from each player's per-game "
+               "averages, with game-to-game variation and missed games.")
+    with st.expander("Every simulated season"):
+        st.dataframe([{"Strategy": r["name"], "Draft seat": s["seat"], "Place": s["rank"],
+                       "Record": f"{s['W']}–{s['L']}" + (f"–{s['T']}" if s["T"] else ""),
+                       "Playoffs": "Yes" if s["playoffs"] else "No", "Champion": "Yes" if s["champion"] else ""}
+                      for r in res["rows"] for s in r["seasons"]], hide_index=True, width="stretch")
 
 
 def _recover(st: Any, totals: list[dict]) -> None:
@@ -218,14 +283,19 @@ def _live(st: Any, draft: dict, source: DataHub | None = None) -> None:
         if any(p["team_id"] == ME for p in _advance(st, draft)) or draft["status"] == dr.COMPLETE:
             st.rerun()  # the clock ran out and a pick was made for the user
         left = dr.seconds_left(draft, time.time()) or 0
-        st.metric(f"Round {(number - 1) // len(draft['teams']) + 1}, pick {number}: you are on the clock", f"{int(left)}s")
+        look.clock(st, f"Round {(number - 1) // len(draft['teams']) + 1}, pick {number}: you are on the clock",
+                   f"{int(left)}s", f"{len(dr.roster(draft, ME))} of {len(draft['settings']['slots'])} players drafted",
+                   urgent=left <= 10)
 
+    from fantasy import look
+
+    look.styles(st)
     a, b, c = st.columns([3, 1, 1])
     with a:
         if draft["status"] == dr.LIVE:
             clock()
         else:
-            st.metric("Draft paused", f"{int(draft['left'])}s left")
+            look.clock(st, "Draft paused", f"{int(draft['left'])}s", "Seconds left on your clock when you resume.")
     if draft["status"] == dr.LIVE and b.button("Pause", key="mock_pause"):
         dr.pause(draft, time.time())
         st.rerun()
@@ -253,11 +323,14 @@ def _live(st: Any, draft: dict, source: DataHub | None = None) -> None:
         dr.set_strategy(draft, ME, plan)
         st.rerun()
     st.caption(STRATEGIES[plan]["about"])
-    st.markdown("#### Draft coach")
-    for r in dr.recommend(draft, ME):
+    look.section(st, "draft", "🧠", "Draft coach", "The best fits for your roster and plan right now, and why.")
+    advice = dr.recommend(draft, ME)
+    for i, r in enumerate(advice):
         p = r["player"]
         left_col, right_col = st.columns([5, 1])
-        left_col.markdown(player_cards.STYLE + player_cards.card_html(p, "; ".join(r["reasons"])), unsafe_allow_html=True)
+        left_col.markdown(player_cards.STYLE + player_cards.card_html(
+            p, rank=p.get("rank"), reasons=r["reasons"], fit=fit_stars(r["score"], advice), top=i == 0),
+            unsafe_allow_html=True)
         right_col.button("Draft", key=f"mock_pick_{number}_{p['id']}", on_click=_draft_player,
                          args=(st, draft, p["id"], number))
     free = dr.addable(draft, ME)
@@ -270,15 +343,24 @@ def _live(st: Any, draft: dict, source: DataHub | None = None) -> None:
     _boards(st, draft)
 
 
+def fit_stars(score: float, advice: list[dict]) -> int:
+    """Five stars for the coach's top choice, fewer the further a player's score falls behind it."""
+    if not advice:
+        return 0
+    best = advice[0]["score"]
+    spread = max(0.5, abs(best) * 0.15)
+    return max(1, 5 - int((best - score) / spread))
+
+
 def _boards(st: Any, draft: dict) -> None:
     names, teams = {p["id"]: p for p in draft["pool"]}, {t["id"]: t["name"] for t in draft["teams"]}
     a, b = st.columns(2)
     with a:
-        st.markdown("#### Your roster")
+        st.markdown("**Your roster**")
         mine = dr.roster(draft, ME)
         st.dataframe([_table_row(p) for p in mine], hide_index=True, width="stretch") if mine else st.caption("No picks yet.")
     with b:
-        st.markdown("#### Latest picks")
+        st.markdown("**Latest picks**")
         st.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": names[p["player_id"]]["name"]}
                       for p in reversed(draft["picks"][-15:])], hide_index=True, width="stretch")
     if draft["picks"] and st.toggle("Show the draft board", key="mock_board_open"):
@@ -400,6 +482,9 @@ def _auction_review(st: Any, draft: dict) -> None:
 
 
 def _saved(st: Any, totals: list[dict], source: DataHub | None = None) -> None:
+    from fantasy import look
+
+    look.section(st, "draft", "🗂️", "Saved drafts", "Review a draft, grade it, or play a practice season with it.")
     saved = st.session_state.get(SAVED) or []
     if not saved:
         st.caption("Finished mock drafts are saved here.")
@@ -449,6 +534,10 @@ def _saved(st: Any, totals: list[dict], source: DataHub | None = None) -> None:
 
 
 def _trade(st: Any) -> None:
+    from fantasy import look
+
+    look.section(st, "players", "⚖️", "Trade analyzer",
+                 "Try a trade with a team from your mock draft and see how both best lineups change.")
     draft = st.session_state.get(DRAFT)
     if not draft or draft["status"] != dr.COMPLETE:
         st.caption("Finish a mock draft to try trades between its teams.")
@@ -464,8 +553,18 @@ def _trade(st: Any) -> None:
                         format_func={p["id"]: p["name"] for p in theirs}.get)
     if not give or not get:
         return
+    from fantasy import look
+
     r = evaluate(mine, theirs, give, get, settings)
-    st.subheader(r["verdict"])
+    names = {p["id"]: p["name"] for p in mine + theirs}
+    tone = "good" if r["my_change"] > 0 else "warn"
+    look.answer_card(st, "Trade verdict", r["verdict"],
+                     "Change in each side's best lineup value after the trade.", tone)
+    look.trade_sides(st, [("You give", "draft", [names[i] for i in give], f"You {r['my_change']:+.1f}",
+                           "good" if r["my_change"] > 0 else "bad" if r["my_change"] < 0 else "info"),
+                          (f"{pick['name']} gives", "players", [names[i] for i in get],
+                           f"Them {r['their_change']:+.1f}",
+                           "good" if r["their_change"] > 0 else "bad" if r["their_change"] < 0 else "info")])
     x, y = st.columns(2)
     x.metric("Your best lineup", f"{r['my_change']:+.1f}")
     y.metric("Their best lineup", f"{r['their_change']:+.1f}")
@@ -480,6 +579,10 @@ def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
     from fantasy import league_ui
     from fantasy.store import leagues_for
 
+    from fantasy import look
+
+    look.section(st, "ami", "💬", "Ask AMI", "Your AI management assistant: drafts, lineups, trades and pickups, "
+                                             "answered from your own leagues and drafts.")
     contexts: dict[str, ami.Context] = {}
     try:
         screen = league_ui.Screen(st, source, backend.store(), backend.visitor(st), totals)
@@ -500,9 +603,10 @@ def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
     if sent and question.strip():
         st.session_state["ami_said"] = (question, ami.answer(question, contexts[where]))
     if said := st.session_state.get("ami_said"):
-        st.markdown(f"**{league_ui.plain(said[0])}**")
-        for text in said[1]:
-            st.markdown(f"- {text}")
+        answer = list(said[1])
+        if answer:
+            look.answer_card(st, f"AMI · {said[0][:80]}", answer[0], tone="info")
+            look.facts(st, [(t, False) for t in answer[1:]], "ami")
         ai_block(st, "Answer this fantasy basketball question for the manager.", said[1], "ai_ami")
     from fantasy.practice_mode import is_practice
 
@@ -510,8 +614,73 @@ def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
     st.caption(f"AMI works from {basis} and your rosters. It does not know about injuries.")
 
 
+def _dashboard(st: Any, totals: list[dict], practice: bool) -> None:
+    """The home dashboard, answer first (Baseball's home page): what is going on and what to do next."""
+    from fantasy import look
+    from fantasy import league as lg
+    from fantasy import practice_season as ps
+
+    draft = st.session_state.get(DRAFT)
+    saved = st.session_state.get("fantasy_saved_drafts") or []
+    season_league = ps.current(ps.SessionStore(st.session_state))
+    record, where = "Not started", ""
+    if season_league:
+        mine = season_league["members"][ps.ME]["team"]
+        table = lg.standings(season_league)
+        row = next(r for r in table if r["team"] == mine)
+        record = f"{row['W']}–{row['L']}" + (f"–{row['T']}" if row["T"] else "")
+        where = (f"Season over: {season_league['teams'][season_league['champion']]['name']} won"
+                 if season_league["champion"] else f"{row['rank']} of {len(table)}")
+    if draft and draft.get("status") != "complete":
+        number = len(draft["picks"]) + 1
+        line, note = (f"Your mock draft is under way: pick {number} of {len(draft['teams']) * len(draft['settings']['slots'])}.",
+                      "Open Draft simulator to carry on.")
+    elif season_league and not season_league["champion"]:
+        line, note = f"Practice season: you're {where}, record {record}.", "Open Leagues to set your lineup or play ahead."
+    elif season_league:
+        line, note = where + ".", "Draft again and start a new practice season whenever you like."
+    elif saved:
+        line, note = "Your last mock draft is saved.", "Play a season with it from Saved drafts, or draft again."
+    else:
+        line, note = "Start with a mock draft against computer teams.", "Then play a full practice season with your team."
+    look.answer_card(st, "Your fantasy desk", line, note)
+    top = totals and max(totals, key=lambda p: p.get("PTS", 0) / max(1, p.get("GP", 1)))
+    look.tiles(st, [("Practice season", record, where if season_league and not season_league["champion"] else ""),
+                    ("Saved drafts", str(len(saved)), ""),
+                    ("Scoring leader", top["name"] if top else "—", f"{top['PTS'] / max(1, top['GP']):.1f} points a game" if top else ""),
+                    ("Player data", "Practice players" if practice else "This NBA season", "Invented, for testing" if practice else "")],
+               "draft")
+    look.info_cards(st, [
+        ("draft", "🎯", "Draft simulator", "Snake or auction against computer teams that draft in different ways. "
+                                           "The coach explains every pick; the strategy lab compares strategies."),
+        ("league", "🏆", "Leagues", "Your practice season, or private leagues with friends: lineups, matchups, waivers, "
+                                   "trades and playoffs."),
+        ("players", "📊", "Rankings and trades", "Per-game rankings, player comparison and a trade analyzer that "
+                                               "checks your lineup."),
+        ("ami", "💬", "Ask AMI", "Questions about your draft, lineup or trades, answered from your own data."),
+    ])
+
+
+def _top_cards(st: Any, top: list[dict]) -> None:
+    """The top of the board as player cards, two to a row (one on a phone)."""
+    cols = st.columns(2)
+    for i, p in enumerate(top):
+        cols[i % 2].markdown(player_cards.STYLE + player_cards.card_html(p, f"value {p['value']:.1f}", rank=i + 1),
+                             unsafe_allow_html=True)
+
+
 def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
-    st.title("Fantasy Basketball")
+    from fantasy import look
+
+    look.styles(st)
+    look.page_head(st, "draft", "🏀", "Basketball Companion", "Fantasy Basketball",
+                   "Draft, manage and play a fantasy basketball season: mock drafts, leagues and a practice season.")
+    look.quick_guide(st, [
+        "**Draft simulator**: start a snake or auction mock draft; the coach explains each pick.",
+        "**Strategy lab** (under the simulator): compare draft strategies over full simulated seasons.",
+        "**Saved drafts**: play a practice season with a finished draft, or continue an unfinished one.",
+        "**Leagues**: set your lineup, follow the matchup, add free agents, trade and play ahead to the playoffs.",
+        "**Ask AMI**: questions about your draft, lineup or trades, answered from your own data."])
     source = provider or default_provider()
     recorded_banner(st, source)
     if not source.offers("player_totals"):
@@ -528,6 +697,9 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
         return
     if totals.stale:
         st.warning("The NBA feed is not answering, so these are the last player stats we saved.")
+    from fantasy import practice_mode as _pm
+
+    _dashboard(st, totals.data, _pm.is_practice(p.get("player_id", "") for p in totals.data[:1]))
     draft_tab, league_tab, ami_tab, ranks_tab, trade_tab, saved_tab = st.tabs(
         ["Draft simulator", "Leagues", "Ask AMI", "Player rankings", "Trade analyzer", "Saved drafts"])
     with draft_tab:
@@ -538,8 +710,10 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
             _recover(st, totals.data)
             _setup(st, totals.data)
     with ranks_tab:
+        look.section(st, "players", "📊", "Player rankings", "Value per game for your scoring, best first.")
         scoring = st.radio("Scoring", list(SCORING), format_func=SCORING.get, horizontal=True, key="rank_scoring")
         ranked = build_pool(totals.data, Settings(scoring=scoring))
+        _top_cards(st, ranked[:6])
         st.dataframe([_table_row(p) for p in ranked[:200]], hide_index=True, width="stretch")
         _compare(st, ranked[:300])
         st.caption("Per-game averages so far this season, for players with at least five games. "

@@ -550,6 +550,56 @@ def answer_for_computers(league: dict, players: dict, now: float, judge: Callabl
     return answered
 
 
+def computer_offers(league: dict, players: dict, now: float, week: int, value: Callable[[list], float],
+                    margin: float) -> int:
+    """Once a week, a computer team may offer each manager a one-for-one trade, as rivals do in a real league.
+    It is offered only when it clearly helps the computer team (more than ``margin`` of lineup value) and costs
+    the manager less than ``margin``, so offers look like real negotiation, not gifts or robbery. The manager
+    answers it like any other offer; an open computer offer is never joined by a second one."""
+    done = league.setdefault("computer_offers", {})
+    computers = sorted(computer_teams(league))
+    humans = [t for t, v in league["teams"].items() if not v.get("computer") and v.get("owner")]
+    if week < 1 or str(week) in done or not computers or not humans or league["status"] != ACTIVE:
+        return 0
+    made = 0
+
+    def worth(ids: list[str]) -> float:
+        return value([players[p] for p in ids if p in players])
+
+    def fits(roster: list[str]) -> bool:
+        try:
+            _check_fit(league, roster, players)
+        except LeagueError:
+            return False
+        return True
+
+    for i, human in enumerate(humans):
+        if any(o["status"] == "open" and o["to"] == human and o["from"] in computers for o in league["trades"]):
+            continue
+        cpu = computers[(week + i) % len(computers)]
+        mine, theirs = league["rosters"][human], league["rosters"][cpu]
+        before_h, before_c, best = worth(mine), worth(theirs), None
+        for give in theirs:
+            for get in mine:
+                a, b = players.get(give), players.get(get)
+                if not a or not b or abs(a["value"] - b["value"]) > 3 * margin:
+                    continue  # only players of similar standing: nobody offers a star for a bench player
+                new_c, new_h = [p for p in theirs if p != give] + [get], [p for p in mine if p != get] + [give]
+                if not (fits(new_c) and fits(new_h)):
+                    continue
+                gain_c, gain_h = worth(new_c) - before_c, worth(new_h) - before_h
+                if gain_c > margin and gain_h > -margin and (best is None or gain_c + gain_h > best[0]):
+                    best = (gain_c + gain_h, give, get)
+        if best:
+            offer = {"id": _id("tr"), "from": cpu, "to": human, "give": [best[1]], "get": [best[2]],
+                     "status": "open", "at": now, "computer": True}
+            league["trades"].append(offer)
+            _log(league, now, f"{_team_name(league, cpu)} sent you a trade offer.", [league["teams"][human]["owner"]])
+            made += 1
+    done[str(week)] = made
+    return made
+
+
 def review_trade(league: dict, actor: str, trade_id: str, approve: bool, now: float) -> None:
     """Commissioner: approve or veto a trade waiting for review."""
     _commissioner(league, actor)
@@ -633,6 +683,27 @@ def standings(league: dict) -> list[dict]:
         row["pct"] = (row["W"] + row["T"] / 2) / games if games else 0.0
     ordered = sorted(table.values(), key=lambda r: (-r["pct"], -r["for"], r["name"].casefold()))
     return [{**r, "rank": i} for i, r in enumerate(ordered, 1)]
+
+
+def playoff_race(league: dict) -> dict[str, str]:
+    """During the regular season: "clinched" for teams sure of a playoff spot whatever happens in the weeks left,
+    "eliminated" for teams that cannot reach one. A tie counts against the team being checked, since the
+    tie-break (points scored) is still open."""
+    if league["status"] != ACTIVE or not league.get("schedule"):
+        return {}
+    left = len(league["schedule"]) - len({r["week"] for r in league["results"]})
+    cut = league["settings"]["playoff_teams"]
+    rows = standings(league)
+    now = {r["team"]: r["W"] + r["T"] / 2 for r in rows}
+    best = {t: p + left for t, p in now.items()}
+    out = {}
+    for t in now:
+        others = [o for o in now if o != t]
+        if sum(best[o] >= now[t] for o in others) < cut:
+            out[t] = "clinched"
+        elif sum(now[o] > best[t] for o in others) >= cut:
+            out[t] = "eliminated"
+    return out
 
 
 def _start_playoffs(league: dict, now: float) -> None:

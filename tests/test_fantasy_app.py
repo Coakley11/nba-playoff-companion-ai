@@ -42,7 +42,9 @@ def click_a_pick(at):
 def test_switch_to_fantasy_and_draft_in_the_real_app(app):
     app.run()
     app.sidebar.radio(key="hoops_experience").set_value("Fantasy Basketball").run()
-    assert not app.exception and app.title[0].value == "Fantasy Basketball"
+    assert not app.exception and any('role="heading" aria-level="1">Fantasy Basketball<' in str(m.value)
+                                     for m in app.markdown)
+    assert any("Your fantasy desk" in str(m.value) for m in app.markdown)  # the dashboard answers first
     app.button(key="mock_start").click().run()
     click_a_pick(app)
     picks = app.session_state["fantasy_mock_draft"]["picks"]
@@ -263,6 +265,15 @@ def test_a_practice_season_can_be_played_ahead_to_a_champion(monkeypatch):
         click_a_pick(app)
     app.button(key="season_from_finish").click().run()
     app.run()
+    board = next(str(m.value) for m in app.markdown if 'class="hk-lineup"' in str(m.value))
+    assert board.count('class="hk-slot"') == 13  # ten starting slots and three on the bench
+    assert any("lineup" in str(m.value) and "hk-answer" in str(m.value) for m in app.markdown)
+    starters = next(m for m in app.multiselect if m.label.startswith("Starters for next week"))
+    starters.set_value(starters.value[:-1])  # bench one starter
+    app.button(key="lineup_save").click().run()
+    (league,) = app.session_state["fantasy_practice_season"]["league"].values()
+    mine = league["members"]["me"]["team"]
+    assert not app.exception and len(league["lineups"][mine]) == 9
     assert app.button(key="season_next_week").label == "Start week 1"
     app.button(key="season_next_week").click().run()
     (league,) = app.session_state["fantasy_practice_season"]["league"].values()
@@ -278,6 +289,9 @@ def test_a_practice_season_can_be_played_ahead_to_a_champion(monkeypatch):
     assert league["simulated_weeks"] == list(range(1, league["scored"] + 1))
     assert not any(b.key == "season_next_week" for b in app.button)
     assert any("Your schedule" in str(m.value) for m in app.markdown)
+    shown = " ".join(str(m.value) for m in app.markdown)
+    assert "You won the league." in shown or "You finished" in shown  # the answer card, first on the page
+    assert 'class="hk-row me"' in shown  # standings mark your team
 
 
 def test_a_reloaded_page_offers_the_unfinished_draft_back(monkeypatch):
@@ -399,3 +413,21 @@ def test_a_paused_league_draft_resumes_only_when_every_manager_is_back(monkeypat
     assert not ann.button(key="room_resume").disabled
     ann.button(key="room_resume").click().run()
     assert not ann.exception and rooms.load(store, g["id"])["status"] == "live"
+
+
+def test_the_strategy_lab_compares_strategies_on_the_page(monkeypatch):
+    monkeypatch.setattr(pv, "_default", provider())
+    app = AppTest.from_string("import streamlit as st\nfrom fantasy.ui import render_fantasy_home\nrender_fantasy_home(st)",
+                              default_timeout=180)
+    app.run()
+    app.selectbox(key="mock_teams").select(8).run()
+    app.multiselect(key="lab_plans_categories").set_value(["balanced", "big_men"]).run()
+    app.selectbox(key="lab_runs").select(2).run()
+    app.button(key="lab_run").click().run()
+    assert not app.exception
+    res = app.session_state["lab_result"]
+    assert res["teams"] == 8 and sorted(r["plan"] for r in res["rows"]) == ["balanced", "big_men"]
+    assert all(s["complete"] and s["seat"] in (1, 8) for r in res["rows"] for s in r["seasons"])
+    page = " ".join(str(m.value) for m in app.markdown)
+    assert "did best: average place" in page and page.count('class="hk-row') == 2
+    assert any("Simulated games, not real NBA results" in str(m.value) for m in app.markdown)

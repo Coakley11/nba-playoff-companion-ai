@@ -75,3 +75,22 @@ def test_comeback_rates_are_counted_from_this_seasons_quarter_scores():
     line = comebacks.sentence(1, 7, (table, sample))
     assert line.endswith(f"{sample}.") or line == ""
     assert "through December 8" in comebacks.sentence(3, 12)
+
+
+def test_what_a_game_means_averages_back_to_todays_chance():
+    left = [g for g in SEASON if g["type"] == "regular" and g["status"] != "final" and not g.get("postponed")]
+    ids = [g["game_id"] for g in left[:6]]
+    odds, swing = po.simulate(SEASON, sims=800), po.swings(SEASON, ids, sims=800)
+    assert set(swing) == set(ids)
+    for gid, s in swing.items():
+        q = s["home_share"]
+        for team in ("NYK", s["home"], s["away"]):
+            assert abs(q * s["if_home"][team] + (1 - q) * s["if_away"][team] - odds[team]["playoffs"]) < 1e-9
+        # a team's own win helps it (allowing for simulation noise: two standard errors)
+        for team, sign in ((s["home"], 1), (s["away"], -1)):
+            assert sign * (s["if_home"][team] - s["if_away"][team]) >= -2 * s["se"][team]
+            assert 0 <= s["se"][team] < 0.1
+    big = po.swings(SEASON, ids, sims=4000)  # with the full simulation, own games clearly matter on average
+    gains = [s["if_home"][s["home"]] - s["if_away"][s["home"]] for s in big.values()]
+    assert sum(gains) / len(gains) > 0
+    assert po.swings(SEASON, ["no-such-game"], sims=200) == {}

@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from typing import Any
 
-from companion import bracket, briefing, facts, game_feed, game_story, legacy, live_chat, team_report
+from companion import bracket, briefing, facts, game_feed, game_story, legacy, live_chat, stakes, team_report
 from companion.profile import MAX_PLAYERS, SESSION_KEY, CompanionProfile, from_state
 from hoops_core import ai, teams
 from hoops_core import playoff_odds
@@ -115,6 +115,47 @@ def playoff_chances(schedule: Sourced) -> dict:
         return _odds[key]
 
 
+_swings: dict[tuple, dict] = {}
+
+
+def game_swings(schedule: Sourced, game_ids: list[str]) -> dict:
+    """What each of these games means for every team's playoff chances (``playoff_odds.swings``), worked out once
+    per copy of the schedule and shared by every visitor."""
+    if not schedule.ok or not game_ids:
+        return {}
+    key = (schedule.fetched_at, len(schedule.data), tuple(sorted(game_ids)))
+    with _odds_lock:
+        if key not in _swings:
+            if len(_swings) > 8:
+                _swings.clear()
+            _swings[key] = playoff_odds.swings(schedule.data, sorted(game_ids))
+        return _swings[key]
+
+
+def _look():
+    from fantasy import look
+
+    return look
+
+
+def _hero(st: Any, team: str, standings: list[dict], headline: str, chances: dict | None = None) -> None:
+    """Your team's banner, in its colours: the headline, then record, place and playoff chance as chips."""
+    look = _look()
+    o = facts.conference_outlook(standings, team)
+    items = []
+    if o:
+        row = o["row"]
+        items += [(f"{row['wins']}-{row['losses']}", "info"), (f"No. {row['rank']} in the {row['conference']}", "info")]
+    if chances:
+        items.append((f"Playoffs {playoff_odds.percent(chances['playoffs'])} (estimate)", "info"))
+    look.team_hero(st, team, f"Following the {teams.TEAMS[team]['name']}", headline, "", items)
+
+
+def _facts(st: Any, lines: list) -> None:
+    _look().facts(st, [(x.text, x.kind == briefing.ESTIMATE) if hasattr(x, "text") else (str(x), False)
+                       for x in lines])
+
+
 ODDS_NOTE = ("Playoff chances: our own estimate from 4,000 simulations of the rest of the season, the play-in and the "
              "playoffs, using this season's scoring margins and home court. Tie-breaks are drawn at random. It does not "
              "know about injuries or trades.")
@@ -148,6 +189,41 @@ def _quarters(st: Any, game: dict) -> None:
     st.dataframe([{"Team": teams.nickname(s["tricode"]),
                    **{game_story.period_name(i + 1): s["periods"][i] for i in range(n)}, "Total": s["score"]}
                   for s in (away, home)], hide_index=True, width="stretch")
+
+
+def _scoreboard(st: Any, game: dict, team: str, home_prob: float | None = None) -> None:
+    """The game as a scoreboard in the two teams' colours, your team's row highlighted."""
+    away, home = game["away"], game["home"]
+    if game["status"] == "scheduled":
+        status, scores = (briefing.tip_text(game) if game.get("tip_utc") else game.get("status_text", "")), ("", "")
+    else:
+        status = "Final" if game["status"] == "final" else (
+            game_story.clock_text(game["period"], game["clock_seconds"]) if game.get("clock_seconds")
+            else game.get("status_text", ""))
+        scores = (str(away["score"]), str(home["score"]))
+    note = f"{wp.LABEL}: win chance" if home_prob is not None and game["status"] != "final" else ""
+    _look().game_card(st, (away["tricode"], teams.nickname(away["tricode"]), scores[0]),
+                      (home["tricode"], teams.nickname(home["tricode"]), scores[1]), status, team,
+                      home_prob if game["status"] != "final" else None, note)
+
+
+def _render_tonight(st: Any, schedule: Sourced, board: Sourced, team: str) -> list[str]:
+    """Other games today that measurably change your team's playoff chances, and who to root for in each."""
+    today = [g for g in (board.data or []) if g["status"] != "final" and not facts.involves(g, team)
+             and g["home"]["tricode"] in teams.TEAMS and g["away"]["tricode"] in teams.TEAMS]
+    picks = stakes.rooting_today(game_swings(schedule, [g["game_id"] for g in today]), team)
+    if not picks:
+        return []
+    look = _look()
+    look.section(st, "insights", "📣", f"Today's other games that matter to the {teams.nickname(team)}",
+                 "Who to root for, and how much each result moves your team's playoff chance.")
+    look.ranked_list(st, [{"rank": i, "title": f"Root for the {teams.nickname(p['root_for'])}",
+                           "detail": f"over the {teams.nickname(p['against'])}",
+                           "value": f"{p['gap'] * 100:+.1f} pts"} for i, p in enumerate(picks, 1)])
+    look.facts(st, [(p["text"], True) for p in picks])
+    st.caption(f"{stakes.LABEL}, from the same simulated seasons as the playoff chances. A game is listed only when "
+               "its effect is larger than twice the simulation's margin of error.")
+    return [p["text"] for p in picks]
 
 
 def _chance_chart(st: Any, events: list[dict], expected: float, mine_home: bool, team: str) -> None:
@@ -349,21 +425,20 @@ def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) ->
     trail = source.trail(live["game_id"]) if live else []
     brief = briefing.build(team, games, standings.data or [], d["now"], events=trail, last_season=last,
                            complete=schedule.ok)
-    st.subheader(brief.headline)
+    chances = playoff_chances(schedule).get(team) if brief.mode not in ("offseason", "live") else None
+    _hero(st, team, standings.data or [], brief.headline, chances)
     if brief.mode == "live" and board.stale:
         st.warning(f"This score is from {age_text(board)}. The game has moved on since.")
+    if brief.mode in ("live", "postgame") and brief.game:
+        _scoreboard(st, brief.game, team, brief.home_prob)
     if brief.mode == "live":
         _quarters(st, brief.game)
-    for line in brief.lines:
-        st.markdown(f"- {line.text}")
-    if (past := series_history_line(games, team)):
-        st.markdown(f"- {past}")
-    for text in playoff_lines(schedule, standings, team):
-        st.markdown(f"- {text}")
+    _facts(st, [*brief.lines, *(x for x in (series_history_line(games, team),) if x),
+                *playoff_lines(schedule, standings, team)])
+    told_rooting = _render_tonight(st, schedule, d["board"], team) if schedule.ok else []
     if brief.keys:
-        st.markdown("#### What wins games for them this season")
-        for key in brief.keys:
-            st.markdown(f"- {key}")
+        _look().section(st, "insights", "🔑", "What wins games for them this season")
+        _facts(st, brief.keys)
     profile_lines = team_report.lines(team_report.profile(games, team), teams.nickname(team)) if schedule.ok else []
     if profile_lines:
         with st.expander("Season profile", expanded=False):
@@ -371,8 +446,7 @@ def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) ->
                 st.markdown(f"- {text}")
             st.caption("Counted from this season's finished games.")
     told = [brief.headline, *(line.text for line in brief.lines), *(f"This season: {k}" for k in brief.keys),
-            *(f"This season: {x}" for x in profile_lines)]
-    chances = playoff_chances(schedule).get(team) if brief.mode not in ("offseason", "live") else None
+            *(f"This season: {x}" for x in profile_lines), *told_rooting]
     if chances:
         told.append(f"{wp.LABEL}: {playoff_odds.percent(chances['playoffs'])} chance the {teams.nickname(team)} make "
                     f"the playoffs, {playoff_odds.percent(chances['top6'])} of finishing in the top six.")
@@ -421,9 +495,8 @@ def _render_legacy_watch(st: Any, source: DataHub, team: str) -> None:
         if table.ok:
             calls += legacy.close_calls(table.data, playoffs)
     if calls:
-        st.subheader("Legacy watch")
-        for c in sorted(calls, key=lambda c: c["games"])[:5]:
-            st.markdown(f"- {c['text']}")
+        _look().section(st, "insights", "👑", "Legacy watch", "Franchise records within reach.")
+        _facts(st, [c["text"] for c in sorted(calls, key=lambda c: c["games"])[:5]])
 
 
 POSTSEASON = ("play_in", "playoffs")
@@ -452,8 +525,38 @@ def render_closed(st: Any, first: dict | None) -> None:
     st.markdown("During the regular season, **Fantasy Basketball** is open, and the **2026 playoffs archive** is here to explore.")
 
 
+_SUBS = {
+    TODAY: "Where your team stands today, what tonight means and who to root for.",
+    LIVE: "Follow a game live: score, win chance, the game feed and what it means for your team.",
+    STANDINGS: "The conference tables and every team's playoff chances.",
+    LEGACY: "Franchise records and where your team's players rank in its history.",
+}
+_GUIDES = {
+    TODAY: ["Choose **your team**; the page follows it from then on.",
+            "The banner gives the latest result or tonight's game; the list below explains it.",
+            "**Today's other games that matter** says who to root for elsewhere, when it makes a measurable "
+            "difference.",
+            "Open **Live Game Center** while your team plays."],
+    LIVE: ["Pick a game; your team's game comes first.",
+           "The scoreboard shows the score and our win chance; the list explains the game so far.",
+           "**What this game means** shows your team's playoff chance after each result.",
+           "**Ask your companion** answers questions from this game's facts."],
+    STANDINGS: ["Your team is marked ★ in its conference table.",
+                "Playoff, top-six and title chances are our own estimate from simulated seasons."],
+    LEGACY: ["Choose your team to see its franchise leaders.", "See who is climbing the list and how far they have to go."],
+}
+
+
+def _head(st: Any, icon: str, title: str) -> None:
+    look = _look()
+    look.styles(st)
+    look.page_head(st, "insights", icon, "Playoff Companion", title, _SUBS.get(title, ""))
+    if title in _GUIDES:
+        look.quick_guide(st, _GUIDES[title])
+
+
 def render_team_today(st: Any, source: DataHub) -> None:
-    st.title(TODAY)
+    _head(st, "🏀", TODAY)
     recorded_banner(st, source)
     is_open, first = companion_open(source)
     if not is_open:
@@ -471,7 +574,7 @@ def render_team_today(st: Any, source: DataHub) -> None:
         _render_legacy_watch(st, source, profile.team)
     if source.offers("player_totals"):
         st.divider()
-        st.subheader("Your players")
+        _look().section(st, "players", "⭐", "Your players", "The players you follow, game by game.")
         _render_players(st, source, profile)
     save_profile(st, profile)
 
@@ -517,17 +620,19 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
     side = team if facts.involves(game, team) else game["home"]["tricode"]
     brief = briefing.build(side, games or [game], d["standings"].data or [], d["now"],
                            events=source.trail(chosen), focus=game, complete=schedule.ok)
-    st.subheader(brief.headline)
+    look = _look()
+    _scoreboard(st, game, team if facts.involves(game, team) else "", brief.home_prob)
+    look.answer_card(st, f"For {teams.nickname(side)} fans", brief.headline, tone="info")
     _quarters(st, game)
-    for line in brief.lines:
-        st.markdown(f"- {line.text}")
+    _facts(st, brief.lines)
     told = [brief.headline, *(line.text for line in brief.lines)]
+    if game["status"] != "final":
+        told += _render_stakes(st, schedule, game, team)
     trail = source.trail(chosen)
     feed = game_feed.events(trail, teams.nickname(game["home"]["tricode"]), teams.nickname(game["away"]["tricode"]))
     if game["status"] == "live" and feed:
-        st.markdown("#### Game feed")
-        for item in feed[:8]:
-            st.markdown(f"- **{item['when']}** {item['text']}")
+        look.section(st, "insights", "📜", "Game feed", "The latest swings, newest first.")
+        look.timeline(st, [(item["when"], item["text"]) for item in feed[:8]])
         told += [f"{i['when']}: {i['text']}" for i in feed[:8]]
         st.caption("From the scores seen while this game has been followed, a few times a minute, so some baskets "
                    "between updates are not shown separately.")
@@ -550,9 +655,26 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
             st.markdown(f"- {_game_label(g, team)}")
 
 
+def _render_stakes(st: Any, schedule: Sourced, game: dict, team: str) -> list[str]:
+    """What this regular-season game means for your team's playoff chances: your own game, or someone else's."""
+    swing = game_swings(schedule, [game["game_id"]]).get(game["game_id"])
+    if not swing:
+        return []
+    look, nick, m = _look(), teams.nickname(team), stakes.meaning(swing, team)
+    look.section(st, "insights", "🎯", f"What this game means for the {nick}",
+                 "Playoff chances after each result, from the same simulated seasons.")
+    if m["own"]:
+        look.tiles(st, [(f"If the {nick} win", playoff_odds.percent(m["if_root"]), "playoff chance"),
+                        (f"If the {nick} lose", playoff_odds.percent(m["if_not"]), "playoff chance")], "insights")
+    text = stakes.line(swing, team)
+    look.facts(st, [(text, True)])
+    return [text]
+
+
 def _ask_companion(st: Any, game_id: str, ctx: live_chat.Context) -> None:
     """Questions about this game, answered from the facts above. Answers update as the game moves."""
-    st.markdown(f"#### Ask your companion about the {ctx.team}")
+    _look().section(st, "ami", "💬", f"Ask your companion about the {ctx.team}",
+                    "Quick questions or your own, answered from this game's facts.")
     pick = getattr(st, "pills", None)
     quick = (pick("Quick questions", live_chat.QUICK, key=f"ask_quick_{game_id}") if pick else
              st.radio("Quick questions", ["", *live_chat.QUICK], horizontal=True, key=f"ask_quick_{game_id}"))
@@ -562,13 +684,12 @@ def _ask_companion(st: Any, game_id: str, ctx: live_chat.Context) -> None:
     if not question:
         return
     st.markdown(f"**{question}**")
-    for text in live_chat.answer(question, ctx):
-        st.markdown(f"- {text}")
+    _look().facts(st, [(text, False) for text in live_chat.answer(question, ctx)], "ami")
     st.caption("Answered from the facts on this page, and updated as the game goes on. Estimates are ours, not guarantees.")
 
 
 def render_live_center(st: Any, source: DataHub) -> None:
-    st.title(LIVE)
+    _head(st, "📡", LIVE)
     recorded_banner(st, source)
     is_open, first = companion_open(source)
     if not is_open:
@@ -586,7 +707,7 @@ def render_live_center(st: Any, source: DataHub) -> None:
 # --- Standings ----------------------------------------------------------------------------------------------
 
 def render_standings(st: Any, source: DataHub) -> None:
-    st.title(STANDINGS)
+    _head(st, "📊", STANDINGS)
     recorded_banner(st, source)
     is_open, first = companion_open(source)
     if not is_open:  # the customer product has no regular-season standings or predictions
@@ -602,12 +723,20 @@ def render_standings(st: Any, source: DataHub) -> None:
     render_bracket(st, loaded["schedule"], table, team)
     mine = teams.TEAMS[team]["conference"]
     outlook = facts.conference_outlook(table.data, team)
+    look = _look()
     if outlook:
         r = outlook["row"]
         st.markdown(f"**{teams.TEAMS[team]['name']}**: {r['wins']}-{r['losses']}, No. {r['rank']} in the {mine}, "
                     f"{r['last10']} in the last 10, {r['road']} on the road.")
+        mine_chance = chances.get(team) if chances else None
+        look.tiles(st, [("Record", f"{r['wins']}-{r['losses']}", f"No. {r['rank']} in the {mine}"),
+                        ("Last 10", str(r["last10"]), f"Streak {r['streak']}"),
+                        *([("Playoff chance", playoff_odds.percent(mine_chance["playoffs"]), "our estimate"),
+                           ("Title chance", playoff_odds.percent(mine_chance["title"]), "our estimate")]
+                          if mine_chance else [])], "insights")
     for conference in (mine, "West" if mine == "East" else "East"):
-        st.markdown(f"#### {conference}")
+        look.section(st, "insights", "🏀", f"{conference}ern Conference",
+                     "Your team is marked ★." if conference == mine else "")
         st.dataframe([{"": "★" if r["tricode"] == team else "", "Seed": r["rank"],
                        "Team": teams.TEAMS[r["tricode"]]["name"], "W": r["wins"], "L": r["losses"],
                        "GB": f"{r['games_back']:g}" if r["games_back"] else "", "Last 10": r["last10"],
@@ -627,7 +756,7 @@ def render_standings(st: Any, source: DataHub) -> None:
 # --- Legacy Tracker -----------------------------------------------------------------------------------------
 
 def render_legacy(st: Any, source: DataHub) -> None:
-    st.title(LEGACY)
+    _head(st, "👑", LEGACY)
     recorded_banner(st, source)
     profile = load_profile(st)
     _pick_team(st, profile)

@@ -78,11 +78,53 @@ def simulate(games: list[dict], *, sims: int = SIMULATIONS, seed: int = 2027, pl
     ``games`` is the whole season schedule. Returns {} when no regular-season games are left to play.
     ``play_in``: False for seasons before 2020-21, when the top eight went straight to the playoffs.
     """
+    run = _run(games, sims, seed, play_in)
+    if run is None:
+        return {}
+    index, home, away = run["index"], run["home"], run["away"]
+    top6, made, seed1, title = run["top6"], run["made"], run["seed1"], run["title"]
+    return {t: {"top6": float(top6[:, i].mean()), "playoffs": float(made[:, i].mean()),
+                "seed1": float(seed1[:, i].mean()), "title": float(title[:, i].mean()),
+                "games_left": int((home == i).sum() + (away == i).sum())} for t, i in index.items()}
+
+
+def swings(games: list[dict], game_ids: list[str], *, sims: int = SIMULATIONS, seed: int = 2027,
+           play_in: bool = True) -> dict[str, dict]:
+    """What each of these unplayed games means: every team's playoff and title chances if the home team wins and
+    if the away team wins, read from the same simulated seasons as ``simulate`` (so no extra simulation, and the
+    two cases average back to today's chance). ``se`` is each team's standard error of the playoff-chance
+    difference between the two cases; only a difference larger than twice it is worth reporting."""
+    run = _run(games, sims, seed, play_in)
+    if run is None:
+        return {}
+    wanted, out = set(game_ids), {}
+    for j, g in enumerate(run["left"]):
+        if g.get("game_id") not in wanted:
+            continue
+        hw = run["home_won"][:, j]
+        n_home, n_away = int(hw.sum()), int((~hw).sum())
+        if not n_home or not n_away:
+            continue
+        made, title = run["made"], run["title"]
+        p_home, p_away = made[hw].mean(axis=0), made[~hw].mean(axis=0)
+        se = np.sqrt(p_home * (1 - p_home) / n_home + p_away * (1 - p_away) / n_away)
+        t_home, t_away = title[hw].mean(axis=0), title[~hw].mean(axis=0)
+        out[g["game_id"]] = {
+            "home": g["home"]["tricode"], "away": g["away"]["tricode"], "home_share": n_home / sims,
+            "if_home": {t: float(p_home[i]) for t, i in run["index"].items()},
+            "if_away": {t: float(p_away[i]) for t, i in run["index"].items()},
+            "se": {t: float(se[i]) for t, i in run["index"].items()},
+            "title_if_home": {t: float(t_home[i]) for t, i in run["index"].items()},
+            "title_if_away": {t: float(t_away[i]) for t, i in run["index"].items()}}
+    return out
+
+
+def _run(games: list[dict], sims: int, seed: int, play_in: bool) -> dict | None:
     rating, played, wins_now = _ratings(games)
     left = [g for g in games if g["type"] == "regular" and g["status"] != "final" and not g.get("postponed")
             and g["home"]["tricode"] in TEAMS and g["away"]["tricode"] in TEAMS]
     if not left or not any(played.values()):
-        return {}
+        return None
     names = sorted(TEAMS)
     index = {t: i for i, t in enumerate(names)}
     rng = np.random.default_rng(seed)
@@ -127,9 +169,8 @@ def simulate(games: list[dict], *, sims: int = SIMULATIONS, seed: int = 2027, pl
         second = [_series(rng, strength, wins, rows, first[0], first[1]), _series(rng, strength, wins, rows, first[2], first[3])]
         champions.append(_series(rng, strength, wins, rows, second[0], second[1]))
     title[rows, _series(rng, strength, wins, rows, champions[0], champions[1])] = True
-    return {t: {"top6": float(top6[:, i].mean()), "playoffs": float(made[:, i].mean()),
-                "seed1": float(seed1[:, i].mean()), "title": float(title[:, i].mean()),
-                "games_left": int((home == i).sum() + (away == i).sum())} for t, i in index.items()}
+    return {"index": index, "left": left, "home": home, "away": away, "home_won": home_won,
+            "top6": top6, "made": made, "seed1": seed1, "title": title}
 
 
 def percent(p: float) -> str:

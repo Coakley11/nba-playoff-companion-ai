@@ -8,10 +8,11 @@ from typing import Any
 
 from streamlit.errors import StreamlitAPIException
 
-from fantasy import ami, auction_ui, backend, league_admin, player_cards, rooms, season, weekly
+from fantasy import ami, auction_ui, backend, league_admin, look, player_cards, rooms, season, weekly
 from fantasy import auction as au
 from fantasy import draft as dr
 from fantasy import league as lg
+from fantasy.lineup import assign
 from fantasy.rules import CATEGORIES, DEFAULT_WEIGHTS, POINTS, ROSTER_PRESETS, Settings
 from fantasy.scoring import category_value
 from fantasy.store import Conflict, Store, create, leagues_for, update
@@ -26,6 +27,8 @@ CURRENT = "fantasy_league_id"
 NOTE = "fantasy_note"
 SCORING = {CATEGORIES: "Nine categories", POINTS: "Points"}
 WAIVERS = {"priority": "Waiver priority", "faab": "Bidding budget (FAAB)"}
+SHORT = {"PTS": "PTS", "REB": "REB", "AST": "AST", "STL": "STL", "BLK": "BLK", "FG3M": "3PM", "TOV": "TO",
+         "FG_PCT": "FG%", "FT_PCT": "FT%"}
 _SAFE = (lg.LeagueError, dr.DraftError, Conflict)
 
 
@@ -299,7 +302,8 @@ def _room(s: Screen, g: dict) -> None:
             s.do(g["id"], lambda d: lg.cancel_drafting(d, s.visitor.id))
             st.rerun()
         return
-    st.markdown(f"### {plain(g['name'])} draft")
+    look.styles(st)
+    look.section(st, "draft", "📡", f"{g['name']} draft", "Live draft room: every manager sees each pick as it happens.")
     if draft["status"] == dr.COMPLETE:
         _maybe_finish(s, g)
         league = s.store.load("league", g["id"])
@@ -316,7 +320,7 @@ def _room(s: Screen, g: dict) -> None:
         _who_is_here(s, g, draft, now)
         left = dr.countdown_left(draft, now)
         if left is not None:
-            st.metric("The draft starts in", f"{int(left + 0.99)}s")
+            look.clock(st, "The draft starts in", f"{int(left + 0.99)}s", "Every manager's screen counts down together.")
         if not boss:
             if left is None:
                 st.caption("Waiting for the commissioner to start.")
@@ -342,7 +346,7 @@ def _room(s: Screen, g: dict) -> None:
         _auction_room(s, g, draft, team, boss, now)
         return
     if draft["status"] == dr.PAUSED:
-        st.metric("Draft paused", f"{int(draft['left'])}s left")
+        look.clock(st, "Draft paused", f"{int(draft['left'])}s", "Seconds left on the clock when the draft resumes.")
         _who_is_here(s, g, draft, now)
         if not boss:
             st.caption("The commissioner resumes the draft when every manager is back.")
@@ -350,8 +354,9 @@ def _room(s: Screen, g: dict) -> None:
         on, number = dr.on_clock(draft), len(draft["picks"]) + 1
         who = "you are on the clock" if on["id"] == team else f"{on['name']} on the clock"
         left = dr.seconds_left(draft, now)
-        st.metric(f"Round {(number - 1) // len(draft['teams']) + 1}, pick {number}: {who}",
-                  f"{int(left)}s" if left is not None else "starting")
+        look.clock(st, f"Round {(number - 1) // len(draft['teams']) + 1}, pick {number}: {who}",
+                   f"{int(left)}s" if left is not None else "starting", status_strip(draft, team),
+                   urgent=on["id"] == team and left is not None and left <= 10)
         if left is None:
             st.caption(f"The clock starts when {plain(on['name'])} opens the draft, or in two minutes at most.")
     if boss:
@@ -432,6 +437,19 @@ def _who_is_here(s: Screen, g: dict, draft: dict, now: float) -> None:
                      "their pick comes is picked for automatically when the clock runs out.")
 
 
+def status_strip(draft: dict, team: str) -> str:
+    """Baseball's status strip under the clock: who is up next, and when you pick next."""
+    number = len(draft["picks"]) + 1
+    parts = []
+    if number + 1 <= dr.total_picks(draft):
+        nxt = dr.team_at(draft, number + 1)
+        parts.append("Up next: you" if nxt["id"] == team else f"Up next: {nxt['name']}")
+    mine = number if dr.on_clock(draft)["id"] == team else dr.next_turn(draft, team)
+    if mine and dr.on_clock(draft)["id"] != team:
+        parts.append(f"your next pick: No. {mine} ({mine - number} away)")
+    return " · ".join(parts)
+
+
 def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
     st, settings, number = s.st, Settings.from_state(draft["settings"]), len(draft["picks"]) + 1
     my_turn = draft["status"] == dr.LIVE and dr.on_clock(draft)["id"] == team
@@ -452,11 +470,16 @@ def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
         _room_action(s, g["id"], lambda d: dr.set_auto(d, team, not away))
         _again(st)
     st.caption(STRATEGIES[plan]["about"])
-    st.markdown("#### Draft coach")
-    for r in dr.recommend(draft, team):
+    from fantasy.ui import fit_stars
+
+    look.section(st, "draft", "🧠", "Draft coach", "The best fits for your roster and plan right now, and why.")
+    advice = dr.recommend(draft, team)
+    for i, r in enumerate(advice):
         p = r["player"]
         x, y = st.columns([5, 1])
-        x.markdown(player_cards.STYLE + player_cards.card_html(p, "; ".join(r["reasons"])), unsafe_allow_html=True)
+        x.markdown(player_cards.STYLE + player_cards.card_html(
+            p, rank=p.get("rank"), reasons=r["reasons"], fit=fit_stars(r["score"], advice), top=i == 0),
+            unsafe_allow_html=True)
         y.button("Draft", key=f"room_pick_{number}_{p['id']}", on_click=take, args=(p["id"],), disabled=not my_turn)
     free = dr.addable(draft, team)
     if not free:
@@ -472,10 +495,10 @@ def _boards(s: Screen, draft: dict, team: str) -> None:
     players = {p["id"]: p for p in draft["pool"]}
     teams = {t["id"]: t["name"] for t in draft["teams"]}
     a, b = s.st.columns(2)
-    a.markdown("#### Your roster")
+    a.markdown("**Your roster**")
     a.dataframe([{"Player": p["name"], "Pos": "/".join(p["positions"]), "Value": round(p["value"], 1)}
                  for p in dr.roster(draft, team)], hide_index=True, width="stretch")
-    b.markdown("#### Latest picks")
+    b.markdown("**Latest picks**")
     b.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": players[p["player_id"]]["name"],
                   "How": {"manual": "", "queue": "From queue", "auto": "Automatic"}[p["source"]]}
                  for p in reversed(draft["picks"][-24:])], hide_index=True, width="stretch")
@@ -535,8 +558,9 @@ def _matchup(s: Screen, g: dict) -> None:
         st.markdown("You do not have a matchup this week.")
         return
     a, b = team, pair[1] if pair[0] == team else pair[0]
-    st.markdown(f"**Week {week}: {plain(g['teams'][a]['name'])} against {plain(g['teams'][b]['name'])}**")
     if str(week) not in g["locked"]:
+        st.markdown(f"**Week {week}: {plain(g['teams'][a]['name'])} against {plain(g['teams'][b]['name'])}**")
+        st.caption("The matchup starts when lineups lock on Monday.")
         return
     start, end = season.bounds(g, week)
     rows = s.week_so_far(g, start, end)
@@ -544,18 +568,26 @@ def _matchup(s: Screen, g: dict) -> None:
         st.caption("This week's player statistics are not available yet.")
         return
     m = season.score_pair(g, week, a, b, rows)
-    x, y = st.columns(2)
-    x.metric(g["teams"][a]["name"], f"{m['a_score']:g}")
-    y.metric(g["teams"][b]["name"], f"{m['b_score']:g}")
+    look.styles(st)
+    lead = "left" if m["a_score"] > m["b_score"] else "right" if m["b_score"] > m["a_score"] else None
+    look.scoreboard(st, g["teams"][a]["name"], f"{m['a_score']:g}", g["teams"][b]["name"], f"{m['b_score']:g}",
+                    f"Week {week}" + (" · categories" if m["categories"] else " · points"), lead)
     if m["categories"]:
         def shown(totals: dict, c: str) -> str:
             v = category_value(totals, c)
-            return "" if v is None else f"{v:.1%}" if c.endswith("PCT") else f"{v:g}"
+            return "–" if v is None else f"{v:.3f}".lstrip("0") if c.endswith("PCT") else f"{v:g}"
 
-        st.dataframe([{"Category": ami.LABELS[c][0].upper() + ami.LABELS[c][1:], "You": shown(m["a_totals"], c),
-                       "Them": shown(m["b_totals"], c),
-                       "Ahead": {"a": "You", "b": "Them"}.get(m["categories"]["winners"].get(c), "Level")}
-                      for c in g["settings"]["categories"]], hide_index=True, width="stretch")
+        def share(c: str) -> tuple[float, float]:
+            x, y = category_value(m["a_totals"], c) or 0.0, category_value(m["b_totals"], c) or 0.0
+            top = max(abs(x), abs(y)) or 1.0
+            return abs(x) / top, abs(y) / top
+
+        look.versus(st, [(SHORT.get(c, c), shown(m["a_totals"], c), shown(m["b_totals"], c), *share(c),
+                          m["categories"]["winners"].get(c)) for c in g["settings"]["categories"]])
+        st.caption("Left: your team. Right: your opponent. The leader in each category is in colour; turnovers count "
+                   "for the team with fewer.")
+    else:
+        st.caption(f"Points so far this week: {m['a_score']:g} to {m['b_score']:g}.")
     st.caption("Simulated week: results come from each player's per-game averages, not real NBA games. "
                "Provisional until the week is over." if s.simulated(g, week) else "Provisional until the week is over.")
 
@@ -569,17 +601,43 @@ def _my_team(s: Screen, g: dict) -> None:
     settings = Settings.from_state(g["settings"])
     suggested = weekly.best_lineup([players[p] for p in roster if p in players], season.starter_slots(settings),
                                    games, settings) if games else []
-    chosen = st.multiselect(f"Starters for next week ({spots} spots)", roster, default=now_starting,
-                            format_func=lambda p: _name(players, p), key=f"lineup_{g['id']}_{g['revision']}")
+    look.styles(st)
+    starter_slots = season.starter_slots(settings)
+    seated = assign([players[p] for p in now_starting if p in players], starter_slots)
+
+    def games_note(p: dict | None) -> str:
+        if not p or not games:
+            return ""
+        n = games.get(p["team"], 0)
+        return f"{n} game{'s' if n != 1 else ''}"
+
+    total = sum(games.get(players[p]["team"], 0) for p in now_starting if p in players) if games else None
+    better = bool(suggested) and set(suggested) != set(now_starting)
+    gain = 0.0
+    if better:
+        def worth(ids: list[str]) -> float:
+            return sum(weekly.outlook(players[p], games.get(players[p]["team"], 0), settings)["week_value"]
+                       for p in ids if p in players)
+        gain = worth(suggested) - worth(now_starting)
+    look.answer_card(st, f"Week {week} lineup",
+                     "A better lineup is available for the games this week." if better and gain > 0.05 else
+                     "Your lineup makes the most of this week's games." if games else "Your starting lineup.",
+                     (f"{total} games between your starters. " if total is not None else "") +
+                     "Lineups lock on Monday; empty spots are filled from your bench.",
+                     "warn" if better and gain > 0.05 else "good" if games else "info")
+    look.lineup_board(st, [(slot, seated.get(i), games_note(seated.get(i))) for i, slot in enumerate(starter_slots)],
+                      [(players[p], games_note(players[p])) for p in roster if p in players and p not in now_starting])
     a, b = st.columns(2)
-    if a.button("Save lineup", key="lineup_save"):
-        s.do(g["id"], lambda d: season.set_lineup(d, s.visitor.id, chosen, players), "Lineup saved.")
-        st.rerun()
-    if suggested and set(suggested) != set(now_starting) and b.button(f"Use my best lineup for week {week}", key="lineup_best"):
+    if better and b.button(f"Use my best lineup for week {week}", key="lineup_best", type="primary"):
         s.do(g["id"], lambda d: season.set_lineup(d, s.visitor.id, suggested, players),
              f"Lineup set for week {week}: the most expected value from the games each team plays.")
         st.rerun()
-    st.caption("Lineups lock on Monday. Empty spots are filled with your best eligible bench players.")
+    with st.expander("Choose your starters"):
+        chosen = st.multiselect(f"Starters for next week ({spots} spots)", roster, default=now_starting,
+                                format_func=lambda p: _name(players, p), key=f"lineup_{g['id']}_{g['revision']}")
+        if st.button("Save lineup", key="lineup_save"):
+            s.do(g["id"], lambda d: season.set_lineup(d, s.visitor.id, chosen, players), "Lineup saved.")
+            st.rerun()
 
     def row(p: str) -> dict:
         out = {"Player": _name(players, p), "Starting": "Yes" if p in now_starting else "",
@@ -591,7 +649,8 @@ def _my_team(s: Screen, g: dict) -> None:
                 out["Projected points"] = o["projected_points"]
         return out
 
-    st.dataframe([row(p) for p in roster], hide_index=True, width="stretch")
+    with st.expander("Roster details"):
+        st.dataframe([row(p) for p in roster], hide_index=True, width="stretch")
     if games:
         st.caption(f"Week {week} is {start:%b} {start.day} to {end:%b} {end.day}. Projected points are an estimate: points "
                    "per game so far, times games, times how often the player has played. Not a guarantee.")
@@ -602,6 +661,39 @@ def _free_agents(s: Screen, g: dict) -> None:
     taken = {p for r in g["rosters"].values() for p in r}
     free = [p["id"] for p in s.pool(g) if p["id"] not in taken][:150]
     held = {p for p, until in g["waived"].items() if until > s.now()}
+    from fantasy.trades import suggest_moves
+
+    settings = Settings.from_state(g["settings"])
+    moves = suggest_moves([players[p] for p in g["rosters"][team] if p in players],
+                          [players[p] for p in free if p not in held and p in players], settings)
+    look.styles(st)
+    look.section(st, "league", "🔄", "Free agents and waivers", "Who to pick up for your team, and why.")
+    if moves:
+        top = moves[0]
+        look.answer_card(st, "Best move now", f"Add {top['add']['name']}, drop {top['drop']['name']}.",
+                         f"Your best lineup gets stronger by {top['gain']:g}. "
+                         + ("" if len(moves) == 1 else f"{len(moves) - 1} more moves below."), "good")
+    else:
+        look.answer_card(st, "Best move now", "Your lineup is as strong as today's free agents can make it.",
+                         "Check again after the next games, or look at this week's best pickups.")
+    tiles = [("Free agents", str(len(free)), "available now"), ("On waivers", str(len(held)), "claim to add"),
+             ("Your claims", str(sum(1 for c in g["claims"] if c.get("team") == team)), "waiting")]
+    if lg.faab(g):
+        tiles.insert(0, ("Waiver budget", f"{lg.budget_left(g, team)} of {g['settings']['faab_budget']}",
+                         "virtual dollars, not real money"))
+    elif team in g["priority"]:
+        tiles.insert(0, ("Waiver priority", f"{g['priority'].index(team) + 1} of {len(g['priority'])}", ""))
+    look.tiles(st, tiles, "league")
+    for i, m in enumerate(moves[:3]):
+        x, y = st.columns([5, 1])
+        x.markdown(player_cards.STYLE + player_cards.card_html(
+            m["add"], reasons=[f"Lineup gain {m['gain']:+g}", f"Drop {m['drop']['name']}"], top=i == 0),
+            unsafe_allow_html=True)
+        if y.button("Make this move", key=f"fa_move_{i}_{g['revision']}"):
+            s.do(g["id"], lambda d, a=m["add"]["id"], b=m["drop"]["id"]:
+                 lg.add_drop(d, s.visitor.id, a, b, players, s.now()), "Done.")
+            st.rerun()
+    st.markdown("**Choose your own move**")
     a, b = st.columns(2)
 
     def add_label(p: str) -> str:
@@ -623,11 +715,6 @@ def _free_agents(s: Screen, g: dict) -> None:
         else:
             s.do(g["id"], lambda d: lg.add_drop(d, s.visitor.id, add or None, drop or None, players, s.now()), "Done.")
         st.rerun()
-    from fantasy.trades import suggest_moves
-
-    settings = Settings.from_state(g["settings"])
-    moves = suggest_moves([players[p] for p in g["rosters"][team] if p in players],
-                          [players[p] for p in free if p not in held and p in players], settings)
     if moves:
         st.markdown("**Suggested moves for your team**")
         st.dataframe([{"Add": plain(m["add"]["name"]), "Drop": plain(m["drop"]["name"]),
@@ -682,6 +769,15 @@ def _trades(s: Screen, g: dict) -> None:
                     s.do(g["id"], lambda d, i=t["id"]: lg.withdraw_trade(d, s.visitor.id, i), "Offer withdrawn.")
                     st.rerun()
                 continue
+            mine_now, theirs_now = ([players[p] for p in g["rosters"][x] if p in players] for x in (team, t["from"]))
+            if all(p in players for p in t["give"] + t["get"]):
+                r = evaluate(mine_now, theirs_now, t["get"], t["give"], settings)
+                look.trade_sides(st, [("You give", "draft", [_name(players, p) for p in t["get"]],
+                                       f"You {r['my_change']:+.1f}", "good" if r["my_change"] > 0 else
+                                       "bad" if r["my_change"] < 0 else "info"),
+                                      (f"{other_name} gives", "players", [_name(players, p) for p in t["give"]],
+                                       f"Them {r['their_change']:+.1f}", "info")])
+                st.caption(f"{r['verdict']} Change in each side's best lineup value.")
             st.caption(f"Offers expire {lg.TRADE_DAYS} days after they are sent. To counter, build a different offer "
                        "below and send it as a counter.")
             a, b = st.columns(2)
@@ -715,8 +811,12 @@ def _record(row: dict) -> str:
     return f"{row['W']}–{row['L']}" + (f"–{row['T']}" if row["T"] else "")
 
 
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
 def _summary(s: Screen, g: dict) -> None:
-    """Where your team stands: record, place and this week's opponent (Baseball's home cards)."""
+    """Where your team stands, answer first (Baseball's home card): place, the gap, this week's opponent."""
     st, team = s.st, g["members"][s.visitor.id]["team"]
     table = lg.standings(g)
     me = next(r for r in table if r["team"] == team)
@@ -725,11 +825,37 @@ def _summary(s: Screen, g: dict) -> None:
     other = (pair[1] if pair[0] == team else pair[0]) if pair else None
     stage = ("Season over" if g["status"] == lg.COMPLETE else "Playoffs" if g["status"] == lg.PLAYOFFS
              else f"Week {week} of {len(g['schedule'])}")
-    a, b, c = st.columns(3)
-    a.metric("Record", _record(me) if me["W"] + me["L"] + me["T"] else "0–0")
-    b.metric("Place", f"{me['rank']} of {len(table)}")
-    c.metric(stage, plain(g["teams"][other]["name"]) if other else "No matchup",
-             help="This week's opponent." if other else None)
+    played = me["W"] + me["L"] + me["T"]
+    cut = g["settings"]["playoff_teams"]
+    look.styles(st)
+    if g["status"] == lg.COMPLETE:
+        won = g["champion"] == team
+        line, tone = ("You won the league." if won else f"You finished {_ordinal(me['rank'])} of {len(table)}."), \
+            ("good" if won else "info")
+    elif not played:
+        line, tone = f"Week {week}: your first matchup is against {g['teams'][other]['name']}." if other else \
+            "Your season has not started yet.", "info"
+    else:
+        lead = table[0]
+        back = ((lead["W"] - me["W"]) + (me["L"] - lead["L"])) / 2
+        gap = "in first place" if me["rank"] == 1 else f"{back:g} game{'s' if back != 1 else ''} back"
+        line = f"You're {_ordinal(me['rank'])} of {len(table)}, {gap}."
+        tone = "good" if me["rank"] <= cut else "warn"
+        race = lg.playoff_race(g).get(team)
+        if race == "clinched":
+            line, tone = line[:-1] + ", and you have clinched a playoff spot.", "good"
+        elif race == "eliminated":
+            line, tone = line[:-1] + ". You can no longer reach the playoffs.", "bad"
+    note = (f"This week: against {g['teams'][other]['name']}." if other and g["status"] != lg.COMPLETE and played
+            else f"Top {cut} make the playoffs." if g["status"] == lg.ACTIVE else "")
+    look.answer_card(st, g["name"], line, note, tone)
+    if g["status"] == lg.COMPLETE and g.get("champion"):
+        third = ("Champion", g["teams"][g["champion"]]["name"], "Season over")
+    else:
+        third = (stage, g["teams"][other]["name"] if other else "No matchup", "This week's opponent" if other else "")
+    scored = ("Points for" if g["settings"]["scoring"] == POINTS else "Categories won")
+    look.tiles(st, [("Record", _record(me) if played else "0–0", ""), ("Place", f"{me['rank']} of {len(table)}", ""),
+                    third, (scored, f"{me['for']:g}", f"{me['against']:g} against")], "league")
 
 
 def _results_for(g: dict, team: str) -> dict[int, dict]:
@@ -771,10 +897,34 @@ def _scoreboard(s: Screen, g: dict) -> None:
 
 
 def _table(s: Screen, g: dict) -> None:
+    look.styles(s.st)
+    team, cut = g["members"][s.visitor.id]["team"], g["settings"]["playoff_teams"]
+    race = lg.playoff_race(g)
+    tags = {"clinched": " · clinched a playoff spot", "eliminated": " · eliminated"}
+
+    def tag(r: dict) -> str:
+        if r["team"] in race:
+            return tags[race[r["team"]]]
+        return " · playoff spot" if r["rank"] <= cut and g["status"] == lg.ACTIVE else ""
+
+    look.ranked_list(s.st, [{"rank": r["rank"], "title": r["name"], "mine": r["team"] == team,
+                             "detail": f"For {round(r['for'], 1):g} · against {round(r['against'], 1):g}" + tag(r),
+                             "value": _record(r)} for r in lg.standings(g)])
+    s.st.caption(f"Ranked by winning percentage (a tie counts as half a win), then points scored. Top {cut} make the "
+                 "playoffs.")
+    with s.st.expander("Full table"):
+        _full_table(s, g)
+    _bracket_and_schedule(s, g)
+
+
+def _full_table(s: Screen, g: dict) -> None:
     s.st.dataframe([{"Place": r["rank"], "Team": r["name"], "W": r["W"], "L": r["L"], "T": r["T"],
                      "For": round(r["for"], 1), "Against": round(r["against"], 1),
                      **({"FAAB left": lg.budget_left(g, r["team"])} if lg.faab(g) else {})} for r in lg.standings(g)],
                    hide_index=True, width="stretch")
+
+
+def _bracket_and_schedule(s: Screen, g: dict) -> None:
     for i, rnd in enumerate(g["bracket"], 1):
         s.st.markdown(f"**Playoff round {i}**")
         for m in rnd:

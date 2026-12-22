@@ -113,6 +113,11 @@ STYLE = """<style>
 .hc-chip{background:rgba(128,128,128,.12);border-radius:.4rem;padding:.05rem .35rem;white-space:nowrap}
 .hc-tag{font-size:.7rem;font-weight:700;letter-spacing:.04em;background:#f3d36b;color:#3a2a00;border-radius:.3rem;padding:0 .3rem;margin-left:.35rem}
 .hc-credit{font-size:.7rem;opacity:.6}
+.hc-rank{position:absolute;left:-4px;top:-4px;z-index:2;min-width:22px;height:22px;border-radius:11px;background:#0b2540;
+ color:#fff;font-size:.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 .25rem}
+.hc-pos{display:inline-block;border-radius:5px;padding:0 .3rem;margin-right:.2rem;font-size:.7rem;font-weight:700;color:#fff}
+.hc-why{margin:.25rem 0 0;padding-left:1rem;font-size:.82rem;opacity:.85}
+.hc-top{border-color:#f59e0b;box-shadow:0 0 0 1px #f59e0b inset}
 </style>"""
 
 _LINE = (("PTS", "pts"), ("REB", "reb"), ("AST", "ast"), ("STL", "stl"), ("BLK", "blk"), ("FG3M", "3pm"))
@@ -135,9 +140,14 @@ def _credit(real: dict) -> str:
     return f'<div class="hc-credit">Photo: {text}</div>'
 
 
-def card_html(player: dict, note: str = "") -> str:
-    """One player card. Every value is escaped: names come from data feeds."""
-    pos = "/".join(player.get("positions") or []) or ""
+def card_html(player: dict, note: str = "", *, rank: int | None = None, reasons: list[str] | None = None,
+              fit: int | None = None, top: bool = False) -> str:
+    """One player card. Every value is escaped: names come from data feeds. ``rank`` puts a number on the photo,
+    ``reasons`` lists why (the draft coach), ``fit`` shows 1 to 5 stars, ``top`` outlines the best choice."""
+    from fantasy.look import POSITIONS, stars
+
+    pos = "".join(f'<span class="hc-pos" style="background:{POSITIONS.get(x, "#475569")}">{html.escape(x)}</span>'
+                  for x in player.get("positions") or [])
     badge = badge_url(player.get("name"), player.get("team"), (player.get("positions") or [""])[0])
     real = photo(player)
     pic = f'<img src="{badge}" alt="">'
@@ -150,7 +160,10 @@ def card_html(player: dict, note: str = "") -> str:
         chips += _chip("fg", f"{stats['FGM'] / stats['FGA']:.0%}")
     tag = '<span class="hc-tag">PRACTICE</span>' if str(player.get("id", "")).startswith("practice-") else ""
     credit = _credit(real) if real else ""
-    sub = " · ".join(html.escape(str(x)) for x in (player.get("team", ""), pos, note) if x)
-    return (f'<div class="hc-card"><div class="hc-pic">{pic}</div><div>'
-            f'<div class="hc-name">{html.escape(str(player.get("name", "")))}{tag}</div>'
-            f'<div class="hc-sub">{sub}</div><div class="hc-chips">{chips}</div>{credit}</div></div>')
+    sub = pos + (" " if pos else "") + " · ".join(html.escape(str(x)) for x in (player.get("team", ""), note) if x)
+    badge_no = f'<span class="hc-rank">{int(rank)}</span>' if rank else ""
+    why = ("<ul class=\"hc-why\">" + "".join(f"<li>{html.escape(r)}</li>" for r in reasons) + "</ul>") if reasons else ""
+    rating = f" {stars(fit)}" if fit else ""
+    return (f'<div class="hc-card{" hc-top" if top else ""}"><div class="hc-pic">{badge_no}{pic}</div><div style="min-width:0">'
+            f'<div class="hc-name">{html.escape(str(player.get("name", "")))}{tag}{rating}</div>'
+            f'<div class="hc-sub">{sub}</div><div class="hc-chips">{chips}</div>{why}{credit}</div></div>')

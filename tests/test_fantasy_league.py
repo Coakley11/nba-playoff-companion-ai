@@ -207,3 +207,18 @@ def test_commissioner_review_can_veto_or_lets_a_trade_through():
     lg.answer_trade(g, "u2", second, True, PLAYERS, 4)
     lg.expire_trades(g, 4 + lg.REVIEW_HOURS * 3600 + 1)  # nobody reviewed it in time
     assert next(t for t in g["trades"] if t["id"] == second)["status"] == "accepted" and get in g["rosters"][a]
+
+
+def test_the_playoff_race_marks_clinched_and_eliminated_teams():
+    played = [(1, "A", "D", "A"), (1, "B", "C", "B"), (2, "A", "C", "A"), (2, "B", "D", "B"),
+              (3, "A", "B", "A"), (3, "C", "D", "C"), (4, "A", "C", "A"), (4, "B", "D", "B")]
+    league = {"status": lg.ACTIVE, "settings": {"playoff_teams": 2}, "schedule": [[]] * 6,
+              "teams": {t: {"name": t} for t in "ABCD"},
+              "results": [{"week": w, "a": a, "b": b, "a_score": 5, "b_score": 4, "winner": win}
+                          for w, a, b, win in played]}
+    # Two weeks left: A (4-0) cannot be caught by two teams; D (0-4) cannot catch two; B and C are still open.
+    assert lg.playoff_race(league) == {"A": "clinched", "D": "eliminated"}
+    league["schedule"] = [[]] * 4  # no weeks left: the table is final
+    assert lg.playoff_race(league) == {"A": "clinched", "B": "clinched", "C": "eliminated", "D": "eliminated"}
+    league["status"] = lg.PLAYOFFS
+    assert lg.playoff_race(league) == {}

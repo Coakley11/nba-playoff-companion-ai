@@ -198,3 +198,36 @@ def test_computer_teams_pick_up_a_clearly_better_free_agent_at_most_once_a_week(
     assert weak in league["waived"] and "dropped" in league["log"][-1]["text"]
     assert lg.computer_pickups(league, players, 0, 1, 0.5) == 0  # once a week
     assert lg.computer_pickups(league, players, 0, 2, 1000.0) == 0  # nobody clearly better
+
+
+def test_computer_teams_offer_you_trades_that_help_them_without_robbing_you():
+    from fantasy.trades import lineup_value
+
+    draft = finished(4)
+    league = ps.from_draft(compact(draft, "x"), "me", "You", "My team", TODAY, LAST, 0)
+    settings = Settings()
+    players = {p["id"]: dict(p) for p in build_pool(PracticeSupplier(today=lambda: TODAY).player_totals("2026-27"),
+                                                   settings, teams=4, min_games=1)}
+    mine = league["members"]["me"]["team"]
+    cpu = sorted(lg.computer_teams(league))[1 % 3]  # the team whose turn it is in week 1
+    marker = league["rosters"][cpu][-1]
+    _, wanted = min((abs(players[a]["value"] - players[b]["value"]), a) for a in league["rosters"][mine]
+                    for b in league["rosters"][cpu][:-1] if set(players[a]["positions"]) & set(players[b]["positions"]))
+
+    def value(ps):  # the computer team badly wants `wanted`; nothing changes for you
+        ids = {p["id"] for p in ps}
+        return 2.0 if wanted in ids and marker in ids else 0.0
+
+    before = {t: list(r) for t, r in league["rosters"].items()}
+    assert lg.computer_offers(league, players, 0, 1, value, 0.5) == 1
+    offer = league["trades"][-1]
+    assert offer["from"] == cpu and offer["to"] == mine and offer["get"] == [wanted] and offer["computer"]
+    assert offer["give"][0] != marker and abs(players[offer["give"][0]]["value"] - players[wanted]["value"]) <= 1.5
+    assert league["rosters"] == before and "sent you a trade offer" in league["log"][-1]["text"]
+    assert lg.computer_offers(league, players, 0, 1, value, 0.5) == 0  # once a week
+    assert lg.computer_offers(league, players, 0, 2, value, 0.5) == 0  # never a second while one is open
+    lg.answer_trade(league, "me", offer["id"], True, players, 1)
+    assert wanted in league["rosters"][cpu] and offer["give"][0] in league["rosters"][mine]
+    fresh = ps.from_draft(compact(draft, "x"), "me", "You", "My team", TODAY, LAST, 0)
+    real = lambda ps: lineup_value(ps, settings)  # noqa: E731
+    assert lg.computer_offers(fresh, players, 0, 1, real, 1000.0) == 0  # nothing clears a huge margin
