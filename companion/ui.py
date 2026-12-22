@@ -201,6 +201,24 @@ def _render_game_detail(st: Any, source: DataHub, schedule: list[dict], game: di
     return told
 
 
+def series_history_line(games: list[dict], team: str) -> str:
+    """How often a series lead like this one has held, from the history source (off unless one is set)."""
+    from hoops_core import history
+
+    series = facts.playoff_series(games, team)
+    if not series or series[-1]["over"] or not history.available():
+        return ""
+    s = series[-1]
+    hi, lo = max(s["wins"], s["losses"]), min(s["wins"], s["losses"])
+    record = history.series_record(hi, lo) if hi != lo else None
+    if not record:
+        return ""
+    seen, held = record
+    leader = teams.nickname(team) if s["wins"] > s["losses"] else teams.nickname(s["opponent"])
+    return (f"History: teams leading a best-of-seven {hi}-{lo} went on to win {held} of {seen} such series in our "
+            f"history source. The {leader} lead this one.")
+
+
 # --- My Team Today ------------------------------------------------------------------------------------------
 
 def _load(source: DataHub) -> dict:
@@ -246,6 +264,8 @@ def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) ->
         _quarters(st, brief.game)
     for line in brief.lines:
         st.markdown(f"- {line.text}")
+    if (past := series_history_line(games, team)):
+        st.markdown(f"- {past}")
     if brief.keys:
         st.markdown("#### What wins games for them this season")
         for key in brief.keys:

@@ -1,6 +1,11 @@
-"""Franchise history from game.csv: every season's record, playoff runs and titles, worked out from game results.
+"""Franchise history: every season's record, playoff runs and titles, worked out from game results.
 
-The file is a public archive of NBA results from 1946-47 to 2022-23. It is not the NBA's official record and it has
+Provider-independent: the history is built from plain game records (see ``Game``), and where they come from is a
+setting. ``[basketball] history_source``: "" (default, off) or "archive", the game.csv file below, which is for
+internal development only until its data rights are settled (docs/2027/HISTORY_SOURCE.md). A licensed supplier can be
+added as another source that yields the same records.
+
+The archive is a public archive of NBA results from 1946-47 to 2022-23. It is not the NBA's official record and it has
 gaps: some seasons are missing, some have no playoff games, and in a few early seasons not every game is present.
 A season is shown only when every one of this team's games is in the file, and a gap is said to be a gap.
 Franchises are followed through moves and renames by the NBA's own team id (Seattle is part of the Thunder's history).
@@ -12,8 +17,10 @@ import csv
 import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from hoops_core.config import setting
 from hoops_core.teams import TEAMS
 
 FILE = Path(__file__).resolve().parent.parent / "game.csv"
@@ -54,27 +61,56 @@ class Season:
         return (self.points_for - self.points_against) / max(1, self.wins + self.losses)
 
 
-def _load(path: Path = FILE) -> dict:
+@dataclass(frozen=True)
+class Game:
+    """One finished game, as every history source must supply it. Teams are the NBA's franchise ids."""
+    year: int  # the season's first year: 1995 for 1995-96
+    playoffs: bool
+    date: str
+    home: int
+    away: int
+    home_name: str
+    away_name: str
+    home_points: int
+    away_points: int
+
+
+def archive_games(path: Path = FILE) -> Iterator[Game]:
+    """The game.csv archive. Internal development only (docs/2027/HISTORY_SOURCE.md)."""
+    for row in csv.DictReader(open(path, encoding="utf-8")):
+        kind = row["season_type"]
+        if kind not in ("Regular Season", "Playoffs") or not row["pts_home"] or not row["pts_away"]:
+            continue
+        yield Game(int(row["season_id"][1:]), kind == "Playoffs", row["game_date"], int(row["team_id_home"]),
+                   int(row["team_id_away"]), row["team_name_home"], row["team_name_away"], int(float(row["pts_home"])),
+                   int(float(row["pts_away"])))
+
+
+SOURCES = {"archive": (archive_games, lambda: FILE.exists())}
+
+
+def _source_name() -> str:
+    return setting("history_source").lower()
+
+
+def _load(games: Iterable[Game] | None = None) -> dict:
     regular: dict[tuple, Season] = {}
     played: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
     meetings: dict[tuple, list] = defaultdict(list)  # (year, low id, high id) -> [(date, winner id)]
     h2h: dict[tuple, list[int]] = defaultdict(lambda: [0, 0])  # (id a, id b) -> [a wins, b wins]
     with_playoffs: set[int] = set()
-    for row in csv.DictReader(open(path, encoding="utf-8")):
-        kind = row["season_type"]
-        if kind not in ("Regular Season", "Playoffs") or not row["pts_home"] or not row["pts_away"]:
-            continue
-        year = int(row["season_id"][1:])
-        home, away = int(row["team_id_home"]), int(row["team_id_away"])
-        hp, ap = int(float(row["pts_home"])), int(float(row["pts_away"]))
+    if games is None:
+        games = SOURCES[_source_name()][0]()
+    for game in games:
+        year, home, away, hp, ap = game.year, game.home, game.away, game.home_points, game.away_points
         winner = home if hp > ap else away
         a, b = sorted((home, away))
         h2h[(a, b)][0 if winner == a else 1] += 1
-        if kind == "Playoffs":
+        if game.playoffs:
             with_playoffs.add(year)
-            meetings[(year, a, b)].append((row["game_date"], winner))
+            meetings[(year, a, b)].append((game.date, winner))
             continue
-        for team, name, us, them in ((home, row["team_name_home"], hp, ap), (away, row["team_name_away"], ap, hp)):
+        for team, name, us, them in ((home, game.home_name, hp, ap), (away, game.away_name, ap, hp)):
             s = regular.setdefault((team, year), Season(year, name))
             s.wins += us > them
             s.losses += us < them
@@ -86,8 +122,10 @@ def _load(path: Path = FILE) -> dict:
     by_year: dict[int, list] = defaultdict(list)
     for (year, a, b), games in meetings.items():
         wins = sum(w == a for _, w in games)
-        by_year[year].append({"start": min(d for d, _ in games), "teams": (a, b), "winner": a if wins * 2 > len(games) else b,
-                              "score": (max(wins, len(games) - wins), min(wins, len(games) - wins))})
+        order = sorted(games)
+        by_year[year].append({"start": order[0][0], "teams": (a, b), "winner": a if wins * 2 > len(games) else b,
+                              "score": (max(wins, len(games) - wins), min(wins, len(games) - wins)),
+                              "sequence": [w for _, w in order]})
     for year, series in by_year.items():
         series.sort(key=lambda x: x["start"])
         final = series[-1]
@@ -118,19 +156,47 @@ def _load(path: Path = FILE) -> dict:
     for (team, year), s in sorted(regular.items(), key=lambda kv: kv[0][1]):
         if team in names:
             out[names[team]].append(s)
-    return {"seasons": dict(out), "h2h": dict(h2h), "years": sorted({y for _, y in regular}), "ids": names}
+    series = [x for year in by_year.values() for x in year]
+    return {"seasons": dict(out), "h2h": dict(h2h), "years": sorted({y for _, y in regular}), "ids": names,
+            "series": series}
 
 
 def data() -> dict:
     global _loaded
     with _lock:
         if _loaded is None:
-            _loaded = _load()
+            _loaded = _load() if available() else {"seasons": {}, "h2h": {}, "years": [], "ids": {}, "series": []}
         return _loaded
 
 
+def series_record(leader: int, trailer: int) -> tuple[int, int] | None:
+    """Best-of-seven series in which a team led ``leader``-``trailer``: (how many, how many the leader went on to win).
+
+    None when the history has fewer than 20 such series. Only series that went to four wins count as best-of-seven.
+    """
+    seen = won = 0
+    for x in data()["series"]:
+        seq = x["sequence"]
+        if max(seq.count(t) for t in x["teams"]) != 4:
+            continue
+        wins = {t: 0 for t in x["teams"]}
+        for w in seq:
+            wins[w] += 1
+            hi = max(wins, key=wins.get)
+            lo = next(t for t in wins if t != hi)
+            if (wins[hi], wins[lo]) == (leader, trailer) and leader != trailer:
+                seen += 1
+                won += x["winner"] == hi
+                break
+            if leader == trailer and wins[hi] == wins[lo] == leader:
+                break
+    return (seen, won) if seen >= 20 else None
+
+
 def available() -> bool:
-    return FILE.exists()
+    """True only when a history source is switched on and present."""
+    name = _source_name()
+    return name in SOURCES and SOURCES[name][1]()
 
 
 def franchise(tricode: str) -> list[Season]:

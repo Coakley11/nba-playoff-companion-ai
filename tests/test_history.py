@@ -4,7 +4,16 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+import pytest  # noqa: E402
+
 from hoops_core import history  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def archive_on(monkeypatch):
+    """The archive is internal only, so it is off unless switched on; these tests switch it on."""
+    monkeypatch.setenv("HOOPS_HISTORY_SOURCE", "archive")
+    monkeypatch.setattr(history, "_loaded", None)
 
 
 def season(team, year):
@@ -42,3 +51,18 @@ def test_head_to_head_is_symmetric():
 def test_a_season_with_missing_games_is_not_shown_as_complete():
     early = [s for team in history.data()["seasons"] for s in history.franchise(team) if s.year == 1950]
     assert any(not s.complete for s in early)
+
+
+def test_off_unless_switched_on(monkeypatch):
+    monkeypatch.delenv("HOOPS_HISTORY_SOURCE")
+    monkeypatch.setattr(history, "_loaded", None)
+    assert not history.available() and history.franchise("BOS") == [] and history.summary("BOS") == {}
+    assert history.series_record(3, 1) is None
+
+
+def test_series_leads_from_history():
+    n31, w31 = history.series_record(3, 1)
+    n10, w10 = history.series_record(1, 0)
+    assert n31 >= 100 and w31 / n31 > 0.9  # a 3-1 lead is rarely lost
+    assert n10 > n31 and 0.6 < w10 / n10 < w31 / n31
+    assert history.series_record(4, 0) is None  # a finished series is not a lead

@@ -43,3 +43,11 @@ history. It does not settle the database rights or contract terms that may apply
   in the plan.
 - Credit to show wherever archive data appears:
   "Historical results: NBA Database by Wyatt Walsh (Kaggle), CC BY-SA 4.0, built from NBA.com statistics."
+
+## How the app uses it
+
+`hoops_core/history.py` builds everything from plain game records and does not care where they come from. The
+archive is one source, and it is **off unless `[basketball] history_source = "archive"` is set**, which only internal
+development machines should do. With it off, the Legacy Tracker shows no history and no series comparisons. A
+licensed source (for example BALLDONTLIE's games, which go back to 1946) can be added as another entry in `SOURCES`
+that yields the same records.
