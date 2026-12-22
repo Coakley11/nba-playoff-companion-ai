@@ -84,3 +84,4 @@ def test_player_comparison_marks_who_is_ahead():
     rows = {r["Per game"]: r for r in compare_rows(a, b)}
     assert rows["Points"]["Ahead"] == "B" and rows["Turnovers"]["Ahead"] == "B" and rows["Rebounds"]["Ahead"] == ""
     assert rows["Free throw %"]["B"] == "-" and rows["Free throw %"]["Ahead"] == "" and rows["Games played"]["Ahead"] == "A"
+    assert all(isinstance(r["A"], str) and isinstance(r["B"], str) for r in rows.values())  # the table needs one type

@@ -55,7 +55,8 @@ def compare_rows(a: dict, b: dict) -> list[dict]:
                  "Ahead": "" if a["GP"] == b["GP"] else (a["name"] if a["GP"] > b["GP"] else b["name"])})
     rows.append({"Per game": "Value", a["name"]: round(a["value"], 1), b["name"]: round(b["value"], 1),
                  "Ahead": a["name"] if a["value"] > b["value"] else b["name"]})
-    return rows
+    # one type per column: the table component refuses columns that mix numbers and text
+    return [{k: (v if k in ("Per game", "Ahead") else str(v)) for k, v in r.items()} for r in rows]
 
 
 def _compare(st: Any, ranked: list[dict]) -> None:
