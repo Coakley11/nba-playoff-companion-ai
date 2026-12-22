@@ -13,7 +13,8 @@ from hoops_core import history  # noqa: E402
 def archive_on(monkeypatch):
     """The archive is internal only, so it is off unless switched on; these tests switch it on."""
     monkeypatch.setenv("HOOPS_HISTORY_SOURCE", "archive")
-    monkeypatch.setattr(history, "_loaded", None)
+    if not (history._loaded and history._loaded["seasons"]):  # load the 20 MB archive once, not for every test
+        history._loaded = None
 
 
 def season(team, year):
