@@ -79,7 +79,10 @@ def normalize(g: dict) -> dict:
     status = "final" if state == "final" else "live" if state in _LIVE and period else "scheduled"
     text = str(g.get("status") or "").strip()
     clock = _clock(g.get("time")) if status == "live" else None
-    if status == "live" and clock is None and text.lower().startswith(("half", "end")):
+    raw_time = str(g.get("time") or "").strip().lower()
+    if status == "live" and clock is None and raw_time.startswith("half"):  # sent live as status "2nd Qtr", time "Half"
+        text, clock = "Halftime", 0.0
+    elif status == "live" and clock is None and (text.lower().startswith(("half", "end")) or raw_time.startswith("end")):
         clock = 0.0
 
     def side(which: str) -> dict:
