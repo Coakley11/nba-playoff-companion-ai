@@ -31,7 +31,7 @@ def app(monkeypatch, tmp_path):
     monkeypatch.setattr(ws, "_PERSISTED_FILE", tmp_path / "suite_active_workspace.json")
     monkeypatch.setattr(reg, "REGISTRY_FILE", tmp_path / "workspaces" / "_ownership_registry.json")
     monkeypatch.setattr(reg, "ACTIVE_DIR", tmp_path / "workspaces" / "_active")
-    return AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=120)  # first runs parse the 18,000-line app: 61-75 s on a busy VM (Dec 21)
+    return AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=60)  # a first run takes about 5 s; 60 s allows for a shared test machine
 
 
 def click_a_pick(at):
@@ -189,6 +189,8 @@ def test_practice_mode_when_the_data_source_has_no_player_statistics(monkeypatch
     on = AppTest.from_string(code, default_timeout=60)
     on.run()
     assert not on.exception and "every player here is invented" in str([x.value for x in on.info])
+    shown = " ".join(str(x.value) for x in on.markdown)
+    assert "Every player here is invented (practice mode)" in shown and "real stats" not in shown
     on.button(key="mock_start").click().run()
     click_a_pick(on)
     assert on.session_state["fantasy_mock_draft"]["picks"][0]["player_id"].startswith("practice-")

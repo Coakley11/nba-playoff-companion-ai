@@ -301,16 +301,30 @@ def propose_trade(league: dict, user: str, to_team: str, give: list[str], get: l
     return offer["id"]
 
 
-def _open_trade(league: dict, trade_id: str) -> dict:
+TRADE_DAYS = 3  # an unanswered offer expires, as in Baseball Explorer
+REVIEW_HOURS = 48  # an accepted trade the commissioner has not reviewed goes through after this
+
+
+def expire_trades(league: dict, now: float) -> None:
+    """Close offers nobody answered in time, and complete reviewed trades whose review time has run out."""
+    for t in league["trades"]:
+        if t["status"] == "open" and now - t["at"] > TRADE_DAYS * 86400:
+            t["status"] = "expired"
+        elif t["status"] == "review" and now - t["accepted_at"] > REVIEW_HOURS * 3600:
+            _complete_trade(league, t, now, "went through: the review time ended")
+
+
+def _open_trade(league: dict, trade_id: str, now: float | None = None) -> dict:
+    """The offer, if it can still be answered. Checks expiry without changing anything (expire_trades records it)."""
     offer = next((t for t in league["trades"] if t["id"] == trade_id), None)
-    if not offer or offer["status"] != "open":
+    if not offer or offer["status"] != "open" or (now is not None and now - offer["at"] > TRADE_DAYS * 86400):
         raise LeagueError("That offer is no longer open.")
     return offer
 
 
 def answer_trade(league: dict, user: str, trade_id: str, accept: bool, players: dict, now: float) -> None:
     team = _member_team(league, user)
-    offer = _open_trade(league, trade_id)
+    offer = _open_trade(league, trade_id, now)
     if team != offer["to"]:
         raise LeagueError("Only the team that received this offer can answer it.")
     sender = league["teams"][offer["from"]]["owner"]
@@ -326,14 +340,56 @@ def answer_trade(league: dict, user: str, trade_id: str, accept: bool, players: 
     new_b = [p for p in b if p not in offer["get"]] + offer["give"]
     for roster in (new_a, new_b):
         _check_fit(league, roster, players)
-    league["rosters"][offer["from"]], league["rosters"][offer["to"]] = new_a, new_b
+    if league["settings"].get("trade_review") == "commissioner":
+        offer["status"], offer["accepted_at"] = "review", now
+        _log(league, now, f"{_team_name(league, offer['from'])} and {_team_name(league, offer['to'])} agreed a trade. "
+                          f"It waits up to {REVIEW_HOURS} hours for the commissioner.", [league["commissioner"]])
+        return
+    _complete_trade(league, offer, now, "exchanged")
+
+
+def _complete_trade(league: dict, offer: dict, now: float, how: str) -> None:
+    """Swap the players, if both teams still have them. Rosters may have changed while a trade waited for review."""
+    a, b = league["rosters"][offer["from"]], league["rosters"][offer["to"]]
+    if set(offer["give"]) - set(a) or set(offer["get"]) - set(b):
+        offer["status"] = "void"
+        return
+    league["rosters"][offer["from"]] = [p for p in a if p not in offer["give"]] + offer["get"]
+    league["rosters"][offer["to"]] = [p for p in b if p not in offer["get"]] + offer["give"]
     offer["status"] = "accepted"
     moved = set(offer["give"]) | set(offer["get"])
     for t in league["trades"]:
-        if t["status"] == "open" and moved & set(t["give"] + t["get"]):
+        if t["status"] in ("open", "review") and t is not offer and moved & set(t["give"] + t["get"]):
             t["status"] = "void"
-    _log(league, now, f"Trade: {_team_name(league, offer['from'])} and {_team_name(league, offer['to'])} exchanged "
-                      f"{len(offer['give'])} for {len(offer['get'])}.")
+    _log(league, now, f"Trade: {_team_name(league, offer['from'])} and {_team_name(league, offer['to'])} {how} "
+                      f"{len(offer['give'])} for {len(offer['get'])}." if how == "exchanged" else
+                      f"Trade between {_team_name(league, offer['from'])} and {_team_name(league, offer['to'])} {how}.")
+
+
+def review_trade(league: dict, actor: str, trade_id: str, approve: bool, now: float) -> None:
+    """Commissioner: approve or veto a trade waiting for review."""
+    _commissioner(league, actor)
+    offer = next((t for t in league["trades"] if t["id"] == trade_id and t["status"] == "review"), None)
+    if not offer:
+        raise LeagueError("That trade is not waiting for review.")
+    if approve:
+        _complete_trade(league, offer, now, "was approved by the commissioner")
+    else:
+        offer["status"] = "vetoed"
+        owners = [league["teams"][offer["from"]]["owner"], league["teams"][offer["to"]]["owner"]]
+        _log(league, now, "The commissioner vetoed your trade.", owners)
+
+
+def counter_trade(league: dict, user: str, trade_id: str, give: list[str], get: list[str], now: float) -> str:
+    """Answer an offer with a different one. The original closes as countered."""
+    team = _member_team(league, user)
+    offer = _open_trade(league, trade_id, now)
+    if team != offer["to"]:
+        raise LeagueError("Only the team that received this offer can counter it.")
+    new_id = propose_trade(league, user, offer["from"], give, get, now)
+    offer["status"] = "countered"
+    next(t for t in league["trades"] if t["id"] == new_id)["counter_of"] = offer["id"]
+    return new_id
 
 
 def withdraw_trade(league: dict, user: str, trade_id: str) -> None:
@@ -441,7 +497,8 @@ def view_for(league: dict, user: str) -> dict:
     team = _member_team(league, user)
     shown = dict(league)
     shown["claims"] = [c for c in league["claims"] if c["team"] == team]
-    shown["trades"] = [t for t in league["trades"] if t["status"] == "accepted" or team in (t["from"], t["to"])]
+    shown["trades"] = [t for t in league["trades"] if t["status"] == "accepted" or team in (t["from"], t["to"])
+                       or (t["status"] == "review" and user == league["commissioner"])]
     shown["log"] = [e for e in league["log"] if e["users"] is None or user in e["users"]]
     shown["lineups"] = {t: v for t, v in league["lineups"].items() if t == team}  # others see it once the week starts
     if user != league["commissioner"]:

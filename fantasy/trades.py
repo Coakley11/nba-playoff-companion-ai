@@ -13,6 +13,34 @@ def lineup_value(players: list[dict], settings: Settings) -> float:
     return round(sum(p["value"] for p in assign(players, starters, lambda p: p["value"]).values()), 2)
 
 
+def suggest_moves(mine: list[dict], free: list[dict], settings: Settings, limit: int = 5) -> list[dict]:
+    """Add/drop pairs that most improve the starting lineup (Baseball Explorer's personalised waiver advice).
+
+    Only pairs that keep the roster legal and help by a clear margin are suggested; the best drop is chosen for each
+    free agent, and each roster player is suggested as a drop at most once.
+    """
+    slots, now = list(settings.slots), lineup_value(mine, settings)
+    close = 0.5 if settings.scoring == CATEGORIES else 1.5
+    found = []
+    for add in sorted(free, key=lambda p: -p["value"])[:40]:
+        best = None
+        for drop in sorted(mine, key=lambda p: p["value"])[:4]:
+            after = [p for p in mine if p is not drop] + [add]
+            if not roster_fits(after, slots):
+                continue
+            gain = round(lineup_value(after, settings) - now, 2)
+            if gain > close and (best is None or gain > best["gain"]):
+                best = {"add": add, "drop": drop, "gain": gain}
+        if best:
+            found.append(best)
+    out, dropped = [], set()
+    for move in sorted(found, key=lambda m: -m["gain"]):
+        if move["drop"]["id"] not in dropped:
+            dropped.add(move["drop"]["id"])
+            out.append(move)
+    return out[:limit]
+
+
 def evaluate(mine: list[dict], theirs: list[dict], give: list[str], get: list[str], settings: Settings) -> dict:
     out = [p for p in mine if p["id"] in set(give)]
     back = [p for p in theirs if p["id"] in set(get)]

@@ -7,14 +7,16 @@ draft twice; and a clock expiry only ever produces one automatic pick. Time is a
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 
 from fantasy.lineup import open_slots, roster_fits
-from fantasy.rules import CATEGORIES, Settings
+from fantasy.rules import CATEGORIES, POSITIONS, Settings
 from fantasy.strategy import BALANCED, STRATEGIES, plan_value
 from fantasy.valuation import team_profile
 
 WAITING, LIVE, PAUSED, COMPLETE = "waiting", "live", "paused", "complete"
+ARM_GRACE = 120.0  # an unseen first pick's clock starts anyway after this long, so an absent manager cannot stall
 MANUAL, QUEUE, AUTO = "manual", "queue", "auto"
 
 
@@ -67,17 +69,37 @@ def _touch(draft: dict) -> None:
     draft["revision"] += 1
 
 
-def start(draft: dict, now: float) -> None:
+def start(draft: dict, now: float, *, armed: bool = True) -> None:
+    """``armed=False`` (shared rooms): the first pick's clock waits until that manager's screen shows the draft
+    (``arm``), as in Baseball Explorer, so a slow first page load cannot cost anyone their pick."""
     if draft["status"] != WAITING:
         raise DraftError("This draft has already started.")
-    draft["status"], draft["deadline"] = LIVE, now + draft["settings"]["pick_seconds"]
+    draft["status"], draft["started_at"] = LIVE, now
+    draft["deadline"] = now + draft["settings"]["pick_seconds"] if armed else None
     _touch(draft)
+
+
+def arm(draft: dict, now: float) -> bool:
+    """Start a clock that is waiting. Returns False if there was nothing to start."""
+    if draft["status"] != LIVE or draft["deadline"] is not None:
+        return False
+    draft["deadline"] = now + draft["settings"]["pick_seconds"]
+    _touch(draft)
+    return True
+
+
+def should_arm(draft: dict, viewer_team: str | None, now: float) -> bool:
+    """The waiting clock starts for the manager on the clock, a computer team, or after the grace period."""
+    team = on_clock(draft) if draft["status"] == LIVE else None
+    return bool(team) and draft["deadline"] is None and (
+        team["auto"] or team["id"] == viewer_team or now - draft.get("started_at", now) >= ARM_GRACE)
 
 
 def pause(draft: dict, now: float) -> None:
     if draft["status"] != LIVE:
         raise DraftError("Only a running draft can be paused.")
-    draft["status"], draft["left"], draft["deadline"] = PAUSED, max(1.0, draft["deadline"] - now), None
+    left = draft["deadline"] - now if draft["deadline"] is not None else draft["settings"]["pick_seconds"]
+    draft["status"], draft["left"], draft["deadline"] = PAUSED, max(1.0, left), None
     _touch(draft)
 
 
@@ -132,7 +154,7 @@ def pick(draft: dict, team_id: str, player_id: str, number: int, now: float, sou
         raise DraftError("That pick has already been made.")
     if on_clock(draft)["id"] != team_id:
         raise DraftError("It is not this team's turn.")
-    if source == MANUAL and now > draft["deadline"]:
+    if source == MANUAL and draft["deadline"] is not None and now > draft["deadline"]:
         raise DraftError("Time ran out on this pick.")
     player = next((p for p in available(draft) if p["id"] == str(player_id)), None)
     if not player:
@@ -190,6 +212,56 @@ def set_auto(draft: dict, team_id: str, on: bool) -> None:
     _touch(draft)
 
 
+def next_turn(draft: dict, team_id: str) -> int | None:
+    """This team's next pick number after the one now on the clock, or None if it has no more."""
+    now = len(draft["picks"]) + 1
+    return next((n for n in range(now + 1, total_picks(draft) + 1) if team_at(draft, n)["id"] == team_id), None)
+
+
+def scarcity(draft: dict) -> dict[str, float]:
+    """For each position: teams still needing a starter there, over good players left there (Baseball's rule).
+
+    "Good" means at least as valuable as the player one team-count deep at that position. Above 1, there are fewer
+    good players left than teams that still need one.
+    """
+    teams, starters = len(draft["teams"]), [s for s in _settings(draft).slots if s != "BN"]
+    left = available(draft)
+    out = {}
+    for pos in POSITIONS:
+        here = sorted((p["value"] for p in left if pos in p["positions"]), reverse=True)
+        if not here:
+            out[pos] = 2.0
+            continue
+        bar = here[min(len(here), teams) - 1]
+        need = sum(pos in open_slots(roster(draft, t["id"]), starters) for t in draft["teams"])
+        out[pos] = round(max(need, 1) / max(1, sum(v >= bar for v in here)), 3)
+    return out
+
+
+SURVIVAL_LABELS = ((0.72, "likely still there at your next pick"), (0.50, "may still be there, some risk"),
+                   (0.30, "a coin flip to last until your next pick"), (0.15, "unlikely to last until your next pick"),
+                   (0.0, "very unlikely to last: take him now if you want him"))
+
+
+def survival(expected: int, nxt: int | None, teams: int, tight: float = 0.0) -> float | None:
+    """Chance a player is still there at this team's next pick: a logistic on the pick he is expected to go at
+    against that next pick, as in Baseball Explorer, less a little when his positions are scarce. An estimate.
+
+    ``expected`` is the current pick number plus his place among players still available (by our board rank, which
+    stands in for draft-position data the free plan lacks). Baseball's version has the sign the other way round, so
+    its best players look the most likely to last; this follows the intended meaning.
+    """
+    if nxt is None:
+        return None
+    scale = max(10.0, teams * 0.92)
+    lasts = 1 / (1 + math.exp((nxt - expected) / scale))
+    return round(min(0.99, max(0.02, lasts - 0.10 * min(1.0, tight / 2))), 2)
+
+
+def survival_label(p: float) -> str:
+    return next(text for bar, text in SURVIVAL_LABELS if p >= bar)
+
+
 def recommend(draft: dict, team_id: str, limit: int = 5) -> list[dict]:
     """Best players for this roster and strategy now, each with the reasons behind the score."""
     settings, mine = _settings(draft), roster(draft, team_id)
@@ -202,6 +274,9 @@ def recommend(draft: dict, team_id: str, limit: int = 5) -> list[dict]:
     plan = draft.get("strategies", {}).get(team_id, BALANCED)
     ranked = sorted(addable(draft, team_id), key=lambda p: (-plan_value(p, plan, settings), p["rank"]))
     candidates = ranked[: max(40, limit * 8)]
+    tight, now, nxt = scarcity(draft), len(draft["picks"]) + 1, next_turn(draft, team_id)
+    place = {q["id"]: i for i, q in enumerate(sorted(available(draft), key=lambda q: q["rank"]))}
+    spread = abs(candidates[0]["value"]) if candidates else 1.0
     out = []
     for p in candidates:
         score, reasons = plan_value(p, plan, settings), [f"No. {p['rank']} on the board"]
@@ -219,7 +294,15 @@ def recommend(draft: dict, team_id: str, limit: int = 5) -> list[dict]:
         if helps and len(mine) >= 3:
             score += 0.3 * len(helps)
             reasons.append("helps where you are thin: " + ", ".join(helps))
-        out.append({"player": p, "score": round(score, 2), "reasons": reasons})
+        scarce = max((tight.get(x, 0.0) for x in p["positions"]), default=0.0)
+        if scarce > 1 and natural:
+            score += 0.05 * spread
+            reasons.append(f"few good {natural}s left")
+        lasts = survival(now + place.get(p["id"], 0), nxt, len(draft["teams"]), scarce)
+        if lasts is not None:
+            score += (1 - lasts) * 0.05 * spread  # Baseball's small urgency term
+            reasons.append(f"{survival_label(lasts)} ({lasts:.0%}, estimate)")
+        out.append({"player": p, "score": round(score, 2), "reasons": reasons, "survival": lasts})
     return sorted(out, key=lambda r: (-r["score"], r["player"]["rank"]))[:limit]
 
 
@@ -244,6 +327,10 @@ def advance(draft: dict, now: float, on_pick: Callable[[dict], None] | None = No
     made = []
     while draft["status"] == LIVE:
         team = on_clock(draft)
+        if draft["deadline"] is None:
+            if not (team["auto"] or now - draft.get("started_at", now) >= ARM_GRACE):
+                break  # waiting for this manager to see the board
+            arm(draft, now)
         if not team["auto"] and now <= draft["deadline"]:
             break
         pid, source = auto_choice(draft, team["id"])

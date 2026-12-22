@@ -23,6 +23,11 @@ RATIOS = {"FG_PCT": ("FGM", "FGA"), "FT_PCT": ("FTM", "FTA")}
 COUNTING = ("PTS", "REB", "AST", "STL", "BLK", "FG3M", "TOV", "FGM", "FGA", "FTM", "FTA")
 DEFAULT_WEIGHTS = {"PTS": 1.0, "REB": 1.2, "AST": 1.5, "STL": 3.0, "BLK": 3.0, "TOV": -1.0}
 DEFAULT_SLOTS = ("PG", "SG", "G", "SF", "PF", "F", "C", "UTIL", "UTIL", "UTIL", "BN", "BN", "BN")
+ROSTER_PRESETS = {  # name: slots. Standard is the common 13-player head-to-head roster.
+    "Standard (13: 10 starters, 3 bench)": DEFAULT_SLOTS,
+    "Small (10: 8 starters, 2 bench)": ("PG", "SG", "SF", "PF", "C", "G", "F", "UTIL", "BN", "BN"),
+    "Deep (15: 10 starters, 5 bench)": DEFAULT_SLOTS + ("BN", "BN"),
+}
 
 
 def positions_for(feed_position: str) -> tuple[str, ...]:
@@ -50,6 +55,7 @@ class Settings:
     pick_seconds: int = 60
     playoff_teams: int = 4
     waiver_days: int = 1
+    trade_review: str = "none"  # "none", or "commissioner": an accepted trade waits for the commissioner
 
     def __post_init__(self) -> None:
         if self.scoring not in (POINTS, CATEGORIES):
@@ -62,6 +68,8 @@ class Settings:
             raise ValueError("unknown scoring statistic")
         if self.playoff_teams not in (2, 4, 8):
             raise ValueError("playoffs take 2, 4 or 8 teams")
+        if self.trade_review not in ("none", "commissioner"):
+            raise ValueError("unknown trade review")
 
     @property
     def roster_size(self) -> int:

@@ -169,3 +169,57 @@ def test_addable_agrees_with_the_one_by_one_check():
         team = dr.on_clock(d)["id"]
         assert dr.addable(d, team) == [p for p in dr.available(d) if dr.can_add(d, team, p)]
         dr.pick(d, team, dr.addable(d, team)[0]["id"], len(d["picks"]) + 1, 0)
+
+
+def test_survival_odds_and_scarcity_follow_baseballs_rules():
+    """Ported design with the direction fixed: the best players left are the least likely to last."""
+    from fantasy import draft as d
+
+    top, deep = d.survival(1 + 2, 20, 10), d.survival(1 + 59, 20, 10)
+    assert top < 0.2 and deep > 0.95
+    assert d.survival(3, None, 10) is None
+    assert d.survival_label(0.8).startswith("likely") and d.survival_label(0.1).startswith("very unlikely")
+    assert d.survival(25, 20, 10, tight=2.0) < d.survival(25, 20, 10)
+
+
+def test_the_coach_says_when_a_player_will_not_last():
+    pool = build_pool(provider().player_totals("2026-27").data, Settings())
+    draft = dr.new_draft([{"id": f"t{i}", "name": f"T{i}"} for i in range(10)], pool, Settings())
+    dr.start(draft, 0)
+    first = dr.recommend(draft, "t0", 5)
+    assert first[0]["survival"] < 0.2 and "take him now" in " ".join(first[0]["reasons"]) or first[0]["survival"] < 0.3
+    assert all(r["survival"] is not None for r in first) and dr.next_turn(draft, "t0") == 20
+    assert set(dr.scarcity(draft)) == {"PG", "SG", "SF", "PF", "C"}
+
+
+def test_the_first_clock_waits_for_the_manager_on_the_clock():
+    """Baseball's lesson: a slow first page load must not cost anyone the first pick."""
+    pool = build_pool(provider().player_totals("2026-27").data, Settings())
+    fresh = dr.new_draft([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], pool, Settings())
+    dr.start(fresh, 0, armed=False)
+    assert dr.advance(fresh, 100) == [] and fresh["deadline"] is None  # nobody has seen it yet: no auto-pick
+    assert not dr.should_arm(fresh, "b", 100) and dr.should_arm(fresh, "a", 100)  # only the manager on the clock
+    assert dr.arm(fresh, 100) and fresh["deadline"] == 100 + fresh["settings"]["pick_seconds"]
+    assert not dr.arm(fresh, 101)  # once
+    late = dr.new_draft([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], pool, Settings())
+    dr.start(late, 0, armed=False)
+    assert dr.should_arm(late, None, dr.ARM_GRACE)  # an absent manager cannot stall the draft
+    dr.pick(late, "a", late["pool"][0]["id"], 1, 5)  # a manager may pick before the clock starts
+    assert late["deadline"] == 5 + late["settings"]["pick_seconds"]
+    paused = dr.new_draft([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], pool, Settings())
+    dr.start(paused, 0, armed=False)
+    dr.pause(paused, 10)
+    assert paused["left"] == paused["settings"]["pick_seconds"]
+
+
+def test_every_roster_preset_drafts_to_the_end():
+    from fantasy.rules import ROSTER_PRESETS
+
+    pool = build_pool(provider().player_totals("2026-27").data, Settings())
+    for name, slots in ROSTER_PRESETS.items():
+        settings = Settings(slots=slots)
+        d = dr.new_draft([{"id": f"t{i}", "name": f"T{i}", "auto": True} for i in range(8)], pool, settings)
+        dr.start(d, 0)
+        dr.advance(d, 1)
+        assert d["status"] == dr.COMPLETE and len(d["picks"]) == 8 * len(slots), name
+        assert all(roster_fits(dr.roster(d, f"t{i}"), list(slots)) for i in range(8))

@@ -94,6 +94,9 @@ def due(league: dict, today: date, now: float) -> bool:
     week = current_week(league, today)
     if any(league["waived"].get(c["add"], 0) <= now for c in league["claims"]):
         return True
+    if any((t["status"] == "open" and now - t["at"] > lg.TRADE_DAYS * 86400)
+           or (t["status"] == "review" and now - t["accepted_at"] > lg.REVIEW_HOURS * 3600) for t in league["trades"]):
+        return True
     return week >= 1 and (str(week) not in league["locked"] or league["scored"] < week - 1)
 
 
@@ -102,6 +105,9 @@ def tick(league: dict, today: date, players: dict[str, dict], lines: Lines, now:
     if league["status"] not in (lg.ACTIVE, lg.PLAYOFFS):
         return False
     changed = lg.process_waivers(league, players, now) > 0
+    before = [t["status"] for t in league["trades"]]
+    lg.expire_trades(league, now)
+    changed = changed or before != [t["status"] for t in league["trades"]]
     week = current_week(league, today)
     for w in range(1, week + 1):
         if str(w) not in league["locked"]:

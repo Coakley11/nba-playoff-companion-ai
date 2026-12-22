@@ -172,3 +172,38 @@ def test_a_refused_change_is_not_saved_and_leagues_stay_apart(tmp_path):
         fs.create(st, "league", a["id"], a)
     with pytest.raises(ValueError):
         st.load("league", "../../secrets")
+
+
+def test_offers_expire_and_can_be_countered():
+    g = drafted()
+    a, b = team(g, 1), team(g, 2)
+    old = lg.propose_trade(g, "u1", b, [g["rosters"][a][0]], [g["rosters"][b][0]], 0)
+    refused(g, lg.answer_trade, "u2", old, True, PLAYERS, lg.TRADE_DAYS * 86400 + 1)  # too late
+    lg.expire_trades(g, lg.TRADE_DAYS * 86400 + 1)
+    assert next(t for t in g["trades"] if t["id"] == old)["status"] == "expired"
+    offer = lg.propose_trade(g, "u1", b, [g["rosters"][a][0]], [g["rosters"][b][0]], 10)
+    refused(g, lg.counter_trade, "u1", offer, [g["rosters"][a][1]], [g["rosters"][b][1]], 11)  # not theirs to counter
+    back = lg.counter_trade(g, "u2", offer, [g["rosters"][b][1]], [g["rosters"][a][1]], 11)
+    by = {t["id"]: t for t in g["trades"]}
+    assert by[offer]["status"] == "countered" and by[back]["counter_of"] == offer and by[back]["from"] == b
+    lg.answer_trade(g, "u1", back, True, PLAYERS, 12)
+    assert by[back]["status"] == "accepted"
+
+
+def test_commissioner_review_can_veto_or_lets_a_trade_through():
+    g = new(4, Settings(scoring=POINTS, slots=("G", "C", "UTIL", "BN"), playoff_teams=2, trade_review="commissioner"))
+    lg.finish_draft(g, "u0", {team(g, i): [f"p{i * 4 + k}" for k in range(4)] for i in range(4)}, 3, 0)
+    a, b = team(g, 1), team(g, 2)
+    give, get = g["rosters"][a][0], g["rosters"][b][0]
+    offer = lg.propose_trade(g, "u1", b, [give], [get], 0)
+    lg.answer_trade(g, "u2", offer, True, PLAYERS, 1)
+    assert next(t for t in g["trades"] if t["id"] == offer)["status"] == "review" and give in g["rosters"][a]
+    assert any(t["id"] == offer for t in lg.view_for(g, "u0")["trades"])  # the commissioner sees it
+    assert not any(t["id"] == offer for t in lg.view_for(g, "u3")["trades"])  # other teams do not
+    refused(g, lg.review_trade, "u1", offer, True, 2)  # only the commissioner reviews
+    lg.review_trade(g, "u0", offer, False, 2)
+    assert next(t for t in g["trades"] if t["id"] == offer)["status"] == "vetoed" and give in g["rosters"][a]
+    second = lg.propose_trade(g, "u1", b, [give], [get], 3)
+    lg.answer_trade(g, "u2", second, True, PLAYERS, 4)
+    lg.expire_trades(g, 4 + lg.REVIEW_HOURS * 3600 + 1)  # nobody reviewed it in time
+    assert next(t for t in g["trades"] if t["id"] == second)["status"] == "accepted" and get in g["rosters"][a]

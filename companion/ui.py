@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from typing import Any
 
-from companion import briefing, facts, game_feed, game_story, legacy, live_chat, team_report
+from companion import bracket, briefing, facts, game_feed, game_story, legacy, live_chat, team_report
 from companion.profile import MAX_PLAYERS, SESSION_KEY, CompanionProfile, from_state
 from hoops_core import ai, teams
 from hoops_core import playoff_odds
@@ -202,6 +202,27 @@ def _render_game_detail(st: Any, source: DataHub, schedule: list[dict], game: di
     return told
 
 
+_titles: dict[tuple, dict] = {}
+
+
+def playoff_lines(schedule: Sourced, standings: Sourced, team: str) -> list[str]:
+    """During the playoffs: who the fan should root for elsewhere, and the title chance (worked out once per copy)."""
+    games = schedule.data or []
+    if not schedule.ok or not standings.ok or not any(g["type"] == "playoffs" for g in games):
+        return []
+    out = bracket.rooting(games, standings.data, team)
+    key = (schedule.fetched_at, len(games))
+    with _odds_lock:
+        if key not in _titles:
+            _titles.clear()
+            _titles[key] = bracket.title_chances(games, standings.data)
+    chance = _titles[key].get(team)
+    if chance is not None and chance not in (0.0, 1.0):
+        out.append(f"{wp.LABEL}: {playoff_odds.percent(chance)} chance the {teams.nickname(team)} win the title, "
+                   "simulated from the bracket as it stands.")
+    return out
+
+
 def series_history_line(games: list[dict], team: str) -> str:
     """How often a series lead like this one has held, from the history source (off unless one is set)."""
     from hoops_core import history
@@ -267,6 +288,8 @@ def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) ->
         st.markdown(f"- {line.text}")
     if (past := series_history_line(games, team)):
         st.markdown(f"- {past}")
+    for text in playoff_lines(schedule, standings, team):
+        st.markdown(f"- {text}")
     if brief.keys:
         st.markdown("#### What wins games for them this season")
         for key in brief.keys:
@@ -495,6 +518,10 @@ def render_live_center(st: Any, source: DataHub) -> None:
 def render_standings(st: Any, source: DataHub) -> None:
     st.title(STANDINGS)
     recorded_banner(st, source)
+    is_open, first = companion_open(source)
+    if not is_open:  # the customer product has no regular-season standings or predictions
+        render_closed(st, first)
+        return
     team = load_profile(st).team
     loaded = _load(source)
     table = loaded["standings"]

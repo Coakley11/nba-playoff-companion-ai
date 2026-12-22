@@ -17,6 +17,15 @@ _hubs: dict[int, DataHub] = {}
 _lock = threading.Lock()
 
 
+PREFIX = "practice-"
+LABEL = "Practice: invented players, not real NBA statistics."
+
+
+def is_practice(ids) -> bool:
+    """True when any of these player ids belongs to an invented practice player."""
+    return any(str(i).startswith(PREFIX) for i in ids)
+
+
 def enabled() -> bool:
     return setting("fantasy_practice").lower() == "on"
 

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from companion.ui import recorded_banner
-from fantasy import ami, backend
+from fantasy import ami, backend, draft_review, player_cards
 from fantasy import draft as dr
 from fantasy.rules import CATEGORIES, DEFAULT_SLOTS, POINTS, Settings
 from fantasy.strategy import STRATEGIES, choices
@@ -36,17 +36,65 @@ def _table_row(p: dict) -> dict:
             "3PM": round(s["FG3M"], 1), "TOV": round(s["TOV"], 1), "GP": p["GP"]}
 
 
+def compare_rows(a: dict, b: dict) -> list[dict]:
+    """Two players side by side, per game, with who is ahead on each line (fewer turnovers is better)."""
+    rows = []
+    for key, label in (("PTS", "Points"), ("REB", "Rebounds"), ("AST", "Assists"), ("STL", "Steals"),
+                       ("BLK", "Blocks"), ("FG3M", "Threes"), ("TOV", "Turnovers")):
+        x, y = round(a["stats"][key], 1), round(b["stats"][key], 1)
+        ahead = "" if x == y else (a["name"] if (x > y) != (key == "TOV") else b["name"])
+        rows.append({"Per game": label, a["name"]: x, b["name"]: y, "Ahead": ahead})
+    for key, made, label in (("FG", "FGM", "Field goal %"), ("FT", "FTM", "Free throw %")):
+        att = key + "A"
+        x = a["stats"][made] / a["stats"][att] if a["stats"].get(att) else None
+        y = b["stats"][made] / b["stats"][att] if b["stats"].get(att) else None
+        ahead = "" if x is None or y is None or round(x, 3) == round(y, 3) else (a["name"] if x > y else b["name"])
+        rows.append({"Per game": label, a["name"]: f"{x:.1%}" if x is not None else "-",
+                     b["name"]: f"{y:.1%}" if y is not None else "-", "Ahead": ahead})
+    rows.append({"Per game": "Games played", a["name"]: a["GP"], b["name"]: b["GP"],
+                 "Ahead": "" if a["GP"] == b["GP"] else (a["name"] if a["GP"] > b["GP"] else b["name"])})
+    rows.append({"Per game": "Value", a["name"]: round(a["value"], 1), b["name"]: round(b["value"], 1),
+                 "Ahead": a["name"] if a["value"] > b["value"] else b["name"]})
+    return rows
+
+
+def _compare(st: Any, ranked: list[dict]) -> None:
+    if len(ranked) < 2:
+        return
+    st.markdown("#### Compare two players")
+    by_id = {p["id"]: p for p in ranked}
+    ids = list(by_id)
+    x, y = st.columns(2)
+    a = x.selectbox("First player", ids, index=0, key="cmp_a", format_func=lambda i: by_id[i]["name"])
+    b = y.selectbox("Second player", ids, index=1, key="cmp_b", format_func=lambda i: by_id[i]["name"])
+    if a == b:
+        st.caption("Choose two different players.")
+        return
+    for pid in (a, b):
+        st.markdown(player_cards.STYLE + player_cards.card_html(by_id[pid]), unsafe_allow_html=True)
+    st.dataframe(compare_rows(by_id[a], by_id[b]), hide_index=True, width="stretch")
+
+
 def compact(draft: dict, saved_at: str) -> dict:
     """What a finished draft needs to be shown again, without the whole player pool."""
+    from fantasy.practice_mode import is_practice
+
     names = {p["id"]: p for p in draft["pool"]}
     return {"saved_at": saved_at, "scoring": draft["settings"]["scoring"],
+            "practice": is_practice(p["player_id"] for p in draft["picks"]),
             "teams": [{"id": t["id"], "name": t["name"]} for t in draft["teams"]],
             "picks": [{"number": p["number"], "team_id": p["team_id"], "name": names[p["player_id"]]["name"],
-                       "source": p["source"]} for p in draft["picks"]]}
+                       "player_id": p["player_id"], "rank": names[p["player_id"]].get("rank"), "source": p["source"]}
+                      for p in draft["picks"]]}
 
 
 def _setup(st: Any, totals: list[dict]) -> None:
-    st.markdown("Practise against computer teams that draft from this season's real stats.")
+    from fantasy.practice_mode import is_practice
+
+    if is_practice(p["player_id"] for p in totals[:1]):
+        st.markdown("Practise against computer teams. Every player here is invented (practice mode).")
+    else:
+        st.markdown("Practise against computer teams that draft from this season's real stats.")
     a, b, c, d = st.columns(4)
     teams = a.selectbox("Teams", (8, 10, 12), index=1, key="mock_teams")
     scoring = b.selectbox("Scoring", list(SCORING), format_func=SCORING.get, key="mock_scoring")
@@ -107,6 +155,10 @@ def _live(st: Any, draft: dict) -> None:
     if draft["status"] == dr.PAUSED and b.button("Resume", type="primary", key="mock_resume"):
         dr.resume(draft, time.time())
         st.rerun()
+    if c.button("Save for later", key="mock_later", help="Keeps this draft in Saved drafts. It reopens paused."):
+        keep_for_later(st, draft)
+        del st.session_state[DRAFT]
+        st.rerun()
     if c.button("Quit draft", key="mock_quit"):
         del st.session_state[DRAFT]
         st.rerun()
@@ -127,8 +179,7 @@ def _live(st: Any, draft: dict) -> None:
     for r in dr.recommend(draft, ME):
         p = r["player"]
         left_col, right_col = st.columns([5, 1])
-        left_col.markdown(f"**{p['name']}** ({p['team']}, {'/'.join(p['positions']) or 'position unknown'}): "
-                          + "; ".join(r["reasons"]))
+        left_col.markdown(player_cards.STYLE + player_cards.card_html(p, "; ".join(r["reasons"])), unsafe_allow_html=True)
         right_col.button("Draft", key=f"mock_pick_{number}_{p['id']}", on_click=_draft_player,
                          args=(st, draft, p["id"], number))
     free = dr.addable(draft, ME)
@@ -163,29 +214,118 @@ def _finish(st: Any, draft: dict) -> None:
     table = sorted(({"id": t["id"], "Team": t["name"], "Lineup value": lineup_value(dr.roster(draft, t["id"]), settings)}
                     for t in draft["teams"]), key=lambda r: -r["Lineup value"])
     place = next(i for i, r in enumerate(table, 1) if r["id"] == ME)
-    st.success(f"Draft complete and saved. Your starting lineup ranks {place} of {len(table)} by this season's stats.")
+    from fantasy.practice_mode import is_practice
+
+    basis = "the practice players' invented stats" if is_practice(p["player_id"] for p in draft["picks"]) else "this season's stats"
+    st.success(f"Draft complete and saved. Your starting lineup ranks {place} of {len(table)} by {basis}.")
     if settings.scoring == CATEGORIES:
         profile = team_profile(dr.roster(draft, ME), settings.categories)
         order = sorted(profile, key=profile.get, reverse=True)
         st.markdown(f"Strongest: {', '.join(map(_label, order[:3]))}. Thinnest: {', '.join(map(_label, order[-3:]))}.")
     st.dataframe([{k: v for k, v in r.items() if k != "id"} for r in table], hide_index=True, width="stretch")
+    _grades(st, draft["picks"], {p["id"]: p["rank"] for p in draft["pool"]}, draft["teams"],
+            {p["id"]: p["name"] for p in draft["pool"]})
     if st.button("Start another draft", type="primary", key="mock_again"):
         del st.session_state[DRAFT]
         st.rerun()
     _boards(st, draft)
 
 
-def _saved(st: Any) -> None:
+def unfinished(draft: dict, saved_at: str) -> dict:
+    """An unfinished draft without its player pool, which is rebuilt from the season's numbers to continue."""
+    from fantasy.practice_mode import is_practice
+
+    draft.setdefault("save_id", f"draft-{int(time.time() * 1000)}")  # before copying, so the copy keeps it
+    state = {k: v for k, v in draft.items() if k != "pool"}
+    if state["status"] == dr.LIVE:  # a saved draft reopens paused, with the time that was left
+        dr.pause(state, time.time())
+    return {"id": draft["save_id"], "saved_at": saved_at,
+            "unfinished": True, "scoring": draft["settings"]["scoring"], "teams": draft["teams"],
+            "practice": is_practice(p["player_id"] for p in draft["picks"]) or is_practice(p["id"] for p in draft["pool"][:1]),
+            "picks": [{"number": p["number"], "team_id": p["team_id"], "player_id": p["player_id"],
+                       "name": next((q["name"] for q in draft["pool"] if q["id"] == p["player_id"]), p["player_id"])}
+                      for p in draft["picks"]], "state": state}
+
+
+def keep_for_later(st: Any, draft: dict) -> None:
+    """Save under the draft's own identity: continuing and saving again replaces the same entry, never another one."""
+    entry = unfinished(draft, datetime.now(timezone.utc).isoformat(timespec="minutes"))
+    others = [s for s in (st.session_state.get(SAVED) or []) if s.get("id") != entry["id"]]
+    st.session_state[SAVED] = [entry, *others][:MAX_SAVED]
+
+
+def resume_saved(entry: dict, totals: list[dict]) -> dict:
+    """Rebuild a saved unfinished draft with today's player pool. Drafted players keep their places."""
+    state = dict(entry["state"])
+    settings = Settings.from_state(state["settings"])
+    state["pool"] = build_pool(totals, settings, teams=len(state["teams"]))
+    have = {p["id"] for p in state["pool"]}
+    missing = [p["player_id"] for p in state["picks"] if p["player_id"] not in have]
+    if missing:
+        raise dr.DraftError("Some drafted players are no longer in the player list, so this draft cannot continue.")
+    return state
+
+
+def _grades(st: Any, picks: list[dict], ranks: dict, teams: list[dict], names: dict) -> None:
+    """Draft grades: every pick against its place on the board, as in Baseball Explorer's post-draft analysis."""
+    r = draft_review.review(picks, ranks, teams)
+    if not r["teams"]:
+        return
+    st.markdown("#### Draft grades")
+    who = {t["id"]: t["name"] for t in teams}
+
+    def pick_text(g: dict) -> str:
+        return f"{names.get(g['player_id'], g['player_id'])} (pick {g['number']}, board No. {ranks[g['player_id']]})"
+
+    st.dataframe([{"Team": t["name"], "Grade": t["grade"], "Picks of value, average": t["value"],
+                   "Best pick": pick_text(t["best"]), "Reach": pick_text(t["worst"])}
+                  for t in sorted(r["teams"].values(), key=lambda t: -t["value"])], hide_index=True, width="stretch")
+    with st.expander("Your picks, graded", expanded=False):
+        st.dataframe([{"Pick": g["number"], "Player": names.get(g["player_id"], g["player_id"]),
+                       "Board": ranks[g["player_id"]], "Grade": g["grade"]}
+                      for g in r["picks"] if who.get(g["team_id"]) == who.get(ME)], hide_index=True, width="stretch")
+    st.caption("A pick's grade is how much later it came than the player's place on our board, measured in rounds. "
+               "Our estimate, from the same board the draft used.")
+
+
+def _saved(st: Any, totals: list[dict]) -> None:
     saved = st.session_state.get(SAVED) or []
     if not saved:
         st.caption("Finished mock drafts are saved here.")
         return
+    from fantasy.practice_mode import LABEL, is_practice
+
+    def practice(i: int) -> bool:
+        return bool(saved[i].get("practice")) or is_practice(p.get("player_id", "") for p in saved[i]["picks"])
+
     i = st.selectbox("Saved draft", range(len(saved)), key="mock_saved_pick",
-                     format_func=lambda i: f"{saved[i]['saved_at'][:10]}, {len(saved[i]['teams'])} teams, "
-                                           f"{SCORING.get(saved[i]['scoring'], saved[i]['scoring'])}")
+                     format_func=lambda i: (f"{saved[i]['name']}: " if saved[i].get("name") else "")
+                                           + f"{saved[i]['saved_at'][:10]}, {len(saved[i]['teams'])} teams, "
+                                           f"{SCORING.get(saved[i]['scoring'], saved[i]['scoring'])}"
+                                           + (" (practice)" if practice(i) else ""))
+    if practice(i):
+        st.info(LABEL)
+    if saved[i].get("unfinished"):
+        total = len(saved[i]["teams"]) * len(saved[i]["state"]["settings"]["slots"])
+        st.markdown(f"**Unfinished:** {len(saved[i]['picks'])} of {total} picks made.")
+        if st.button("Continue this draft", type="primary", key="mock_saved_continue"):
+            try:
+                st.session_state[DRAFT] = resume_saved(saved[i], totals)
+            except dr.DraftError as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
     teams = {t["id"]: t["name"] for t in saved[i]["teams"]}
     st.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": p["name"]} for p in saved[i]["picks"]],
                  hide_index=True, width="stretch")
+    ranks = {p["player_id"]: p["rank"] for p in saved[i]["picks"] if p.get("rank") and p.get("player_id")}
+    if ranks:  # drafts saved before grades existed have no ranks
+        _grades(st, saved[i]["picks"], ranks, saved[i]["teams"], {p["player_id"]: p["name"] for p in saved[i]["picks"]})
+    new_name = st.text_input("Name this draft", value=saved[i].get("name", ""), max_chars=40, key=f"mock_saved_name_{i}")
+    if new_name != saved[i].get("name", "") and st.button("Save the name", key="mock_saved_rename"):
+        saved[i]["name"] = new_name.strip()
+        st.session_state[SAVED] = saved
+        st.rerun()
     if st.button("Delete this draft", key="mock_saved_delete"):
         st.session_state[SAVED] = saved[:i] + saved[i + 1:]
         st.rerun()
@@ -247,7 +387,10 @@ def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
         for text in said[1]:
             st.markdown(f"- {text}")
         ai_block(st, "Answer this fantasy basketball question for the manager.", said[1], "ai_ami")
-    st.caption("AMI works from this season's statistics and your rosters. It does not know about injuries.")
+    from fantasy.practice_mode import is_practice
+
+    basis = "the practice players' invented statistics" if is_practice(p["player_id"] for p in totals[:1]) else "this season's statistics"
+    st.caption(f"AMI works from {basis} and your rosters. It does not know about injuries.")
 
 
 def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
@@ -275,14 +418,15 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
         _live(st, current) if current else _setup(st, totals.data)
     with ranks_tab:
         scoring = st.radio("Scoring", list(SCORING), format_func=SCORING.get, horizontal=True, key="rank_scoring")
-        st.dataframe([_table_row(p) for p in build_pool(totals.data, Settings(scoring=scoring))[:200]],
-                     hide_index=True, width="stretch")
+        ranked = build_pool(totals.data, Settings(scoring=scoring))
+        st.dataframe([_table_row(p) for p in ranked[:200]], hide_index=True, width="stretch")
+        _compare(st, ranked[:300])
         st.caption("Per-game averages so far this season, for players with at least five games. "
                    "The NBA lists only guard, forward and center, so guards count at both guard spots and forwards at both forward spots.")
     with trade_tab:
         _trade(st)
     with saved_tab:
-        _saved(st)
+        _saved(st, totals.data)
     with league_tab:
         from fantasy.league_ui import render_leagues
 
