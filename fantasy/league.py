@@ -44,7 +44,7 @@ def create(name: str, owner: str, owner_name: str, team_name: str, settings: Set
     league = {"id": _id("lg"), "name": _text(name, "League name"), "size": size, "status": FORMING,
               "commissioner": owner, "code": _code(), "settings": settings.to_state(), "members": {}, "teams": {},
               "rosters": {}, "waived": {}, "claims": [], "priority": [], "trades": [], "schedule": [],
-              "results": [], "bracket": [], "champion": None, "start": None, "lineups": {}, "locked": {}, "scored": 0, "log": [], "messages": [], "created": now, "revision": 0}
+              "results": [], "bracket": [], "champion": None, "start": None, "lineups": {}, "locked": {}, "scored": 0, "log": [], "messages": [], "invites": [], "created": now, "revision": 0}
     _seat(league, owner, owner_name, team_name)
     return league
 
@@ -101,6 +101,98 @@ def join(league: dict, user: str, user_name: str, team_name: str, code: str, now
     return team
 
 
+INVITE_DAYS = 14
+
+
+def _invites(league: dict) -> list[dict]:
+    return league.get("invites", [])
+
+
+def _waiting(i: dict, now: float) -> bool:
+    return i["status"] == "pending" and now - i["at"] <= INVITE_DAYS * DAY
+
+
+def invite(league: dict, actor: str, account: str, account_name: str, now: float) -> str:
+    """Commissioner invites one account by its id (found from the account name the commissioner typed and
+    confirmed). The invitation is for that account only: whoever later takes the same name cannot use it."""
+    _commissioner(league, actor)
+    if league["status"] != FORMING:
+        raise LeagueError("Invitations close once the draft room opens.")
+    account = str(account or "").strip()
+    if not account:
+        raise LeagueError("No account has that name. Nothing was sent.")
+    if account == actor:
+        raise LeagueError("You cannot invite your own account.")
+    if account in league["members"]:
+        raise LeagueError("That account is already in this league.")
+    if len(league["members"]) >= league["size"]:
+        raise LeagueError("This league is full.")
+    if any(i["account"] == account and _waiting(i, now) for i in _invites(league)):
+        raise LeagueError("That account already has an invitation waiting.")
+    found = {"id": _id("iv"), "account": account, "name": _text(account_name, "Account name", 60), "status": "pending",
+             "by": actor, "at": now, "answered": None}
+    _expire_invites(league, now)
+    league.setdefault("invites", []).append(found)
+    _log(league, now, f"The commissioner invited {found['name']}.", [actor])
+    return found["id"]
+
+
+def _expire_invites(league: dict, now: float) -> None:
+    for i in _invites(league):
+        if i["status"] == "pending" and now - i["at"] > INVITE_DAYS * DAY:
+            i["status"], i["answered"] = "expired", now
+
+
+def _pending_invite(league: dict, user: str, invite_id: str, now: float) -> dict:
+    found = next((i for i in _invites(league) if i["id"] == invite_id), None)
+    if not found or found["account"] != user:
+        raise LeagueError("That invitation is not for this account.")
+    if found["status"] == "pending" and now - found["at"] > INVITE_DAYS * DAY:
+        raise LeagueError("That invitation has expired. Ask the commissioner for a new one.")
+    if found["status"] != "pending":
+        raise LeagueError(f"That invitation was {found['status']}.")
+    return found
+
+
+def revoke_invite(league: dict, actor: str, invite_id: str, now: float) -> None:
+    _commissioner(league, actor)
+    found = next((i for i in _invites(league) if i["id"] == invite_id and i["status"] == "pending"), None)
+    if not found:
+        raise LeagueError("That invitation is no longer waiting.")
+    found["status"], found["answered"] = "revoked", now
+
+
+def accept_invite(league: dict, user: str, user_name: str, team_name: str, invite_id: str, now: float) -> str:
+    """Accept and take a team in one step, as in Baseball Explorer."""
+    found = _pending_invite(league, user, invite_id, now)
+    if user in league["members"]:
+        raise LeagueError("You are already in this league.")
+    if league["status"] != FORMING:
+        raise LeagueError("This league has already started its draft.")
+    if len(league["members"]) >= league["size"]:
+        raise LeagueError("This league is full.")
+    team = _seat(league, user, user_name, team_name)
+    found["status"], found["answered"] = "accepted", now
+    _log(league, now, f"{_team_name(league, team)} joined the league.")
+    return team
+
+
+def decline_invite(league: dict, user: str, invite_id: str, now: float) -> None:
+    found = _pending_invite(league, user, invite_id, now)
+    found["status"], found["answered"] = "declined", now
+    _log(league, now, f"{found['name']} declined the invitation.", [league["commissioner"]])
+
+
+def invite_preview(league: dict, user: str, now: float) -> dict | None:
+    """What an invited account may see before joining: nothing private, nothing about other managers' accounts."""
+    found = next((i for i in _invites(league) if i["account"] == user and _waiting(i, now)), None)
+    if not found or league["status"] != FORMING:
+        return None
+    boss = league["members"].get(league["commissioner"], {}).get("name", "The commissioner")
+    return {"league": league["id"], "invite": found["id"], "name": league["name"], "commissioner": boss,
+            "teams": len(league["teams"]), "size": league["size"], "scoring": league["settings"]["scoring"]}
+
+
 def new_code(league: dict, user: str) -> str:
     """Replace the invitation code, so old invitations stop working."""
     _commissioner(league, user)
@@ -130,14 +222,11 @@ def hand_over(league: dict, actor: str, user: str, now: float) -> None:
     _log(league, now, f"{league['members'][user]['name']} is now the commissioner.")
 
 
-def change_settings(league: dict, actor: str, settings: Settings, now: float) -> None:
-    _commissioner(league, actor)
-    if league["status"] != FORMING:
-        raise LeagueError("Settings are locked once the league has drafted.")
-    if settings.playoff_teams > league["size"]:
-        raise LeagueError("More teams would make the playoffs than are in the league.")
-    league["settings"] = settings.to_state()
-    _log(league, now, "The commissioner changed the league settings.")
+def change_settings(league: dict, actor: str, settings: Settings, now: float, reason: str = "") -> None:
+    """Commissioner only; what may change depends on how far the season is (``fantasy.league_settings``)."""
+    from fantasy import league_settings
+
+    league_settings.apply(league, actor, settings, now, reason)
 
 
 # --- rosters ----------------------------------------------------------------------------------------------
@@ -239,16 +328,31 @@ def _player_name(players: dict, player: str) -> str:
     return (players.get(player) or {}).get("name") or "a player"
 
 
-def claim(league: dict, user: str, add: str, drop: str | None, now: float) -> str:
+def faab(league: dict) -> bool:
+    return league["settings"].get("waivers") == "faab"
+
+
+def budget_left(league: dict, team: str) -> int:
+    """Virtual waiver dollars this team has left for the season (FAAB). Not real money."""
+    return int(league["settings"].get("faab_budget", 100)) - int(league.get("spent", {}).get(team, 0))
+
+
+def claim(league: dict, user: str, add: str, drop: str | None, now: float, bid: int = 0) -> str:
+    """A waiver claim. In a FAAB league it carries a blind bid; others never see it until it is awarded."""
     team = _member_team(league, user)
     _in_season(league)
+    if faab(league):
+        if isinstance(bid, bool) or int(bid) != bid or not 0 <= bid <= budget_left(league, team):
+            raise LeagueError(f"Bid a whole number from 0 to {budget_left(league, team)}, your budget left.")
+    elif bid:
+        raise LeagueError("This league uses waiver priority, not bids.")
     if not _on_waivers(league, add, now):
         raise LeagueError("That player is not on waivers.")
     if drop and drop not in league["rosters"][team]:
         raise LeagueError("You can only drop a player on your own team.")
     if any(c["team"] == team and c["add"] == add for c in league["claims"]):
         raise LeagueError("You already have a claim on that player.")
-    entry = {"id": _id("wc"), "team": team, "add": add, "drop": drop, "at": now}
+    entry = {"id": _id("wc"), "team": team, "add": add, "drop": drop, "at": now, "bid": int(bid)}
     league["claims"].append(entry)
     return entry["id"]
 
@@ -262,17 +366,22 @@ def cancel_claim(league: dict, user: str, claim_id: str) -> None:
 
 
 def process_waivers(league: dict, players: dict, now: float) -> int:
-    """Award every claim whose waiting period is over, by waiver priority; winners go to the back."""
-    awarded = 0
+    """Award every claim whose waiting period is over, by waiver priority; winners go to the back.
+
+    FAAB: the highest bid wins; equal bids go by waiver priority, then the earlier claim. The winner pays its own bid
+    (a blind first-price auction, the usual FAAB rule) and still moves to the back of the priority order."""
+    awarded, bids = 0, faab(league)
     due = {c["add"] for c in league["claims"] if not _on_waivers(league, c["add"], now)}
     while True:
         ready = [c for c in league["claims"] if c["add"] in due]
         if not ready:
             return awarded
-        c = min(ready, key=lambda c: (league["priority"].index(c["team"]), c["at"]))
+        c = min(ready, key=lambda c: (-c.get("bid", 0) if bids else 0, league["priority"].index(c["team"]), c["at"]))
         league["claims"].remove(c)
         owner = league["teams"][c["team"]]["owner"]
         try:
+            if bids and c.get("bid", 0) > budget_left(league, c["team"]):
+                raise LeagueError("not enough waiver budget left.")
             _swap(league, c["team"], c["add"], c["drop"], players, now)
         except LeagueError as exc:
             _log(league, now, f"Your claim for {_player_name(players, c['add'])} did not go through: {exc}", [owner])
@@ -280,7 +389,11 @@ def process_waivers(league: dict, players: dict, now: float) -> int:
         awarded += 1
         league["priority"].remove(c["team"])
         league["priority"].append(c["team"])
-        _log(league, now, f"{_team_name(league, c['team'])} claimed {_player_name(players, c['add'])} off waivers.")
+        price = ""
+        if bids:
+            league.setdefault("spent", {})[c["team"]] = league.get("spent", {}).get(c["team"], 0) + c.get("bid", 0)
+            price = f" for ${c.get('bid', 0)} of waiver budget"
+        _log(league, now, f"{_team_name(league, c['team'])} claimed {_player_name(players, c['add'])} off waivers{price}.")
 
 
 # --- trades -----------------------------------------------------------------------------------------------
@@ -364,6 +477,40 @@ def _complete_trade(league: dict, offer: dict, now: float, how: str) -> None:
     _log(league, now, f"Trade: {_team_name(league, offer['from'])} and {_team_name(league, offer['to'])} {how} "
                       f"{len(offer['give'])} for {len(offer['get'])}." if how == "exchanged" else
                       f"Trade between {_team_name(league, offer['from'])} and {_team_name(league, offer['to'])} {how}.")
+
+
+def computer_teams(league: dict) -> set[str]:
+    """Teams nobody manages (a practice season's opponents). Their best lineup is set for them every week."""
+    return {t for t, v in league["teams"].items() if v.get("computer")}
+
+
+def answer_for_computers(league: dict, players: dict, now: float, judge: Callable[[list, list], float]) -> int:
+    """Computer teams answer offers made to them: yes only when ``judge(before, after)`` (their lineup value
+    gain) is clearly positive, so a practice season cannot be won by offering them poor trades."""
+    computers, answered = computer_teams(league), 0
+    for offer in league["trades"]:
+        if offer["status"] != "open" or offer["to"] not in computers:
+            continue
+        a, b = league["rosters"][offer["from"]], league["rosters"][offer["to"]]
+        sender = league["teams"][offer["from"]]["owner"]
+        answered += 1
+        if set(offer["give"]) - set(a) or set(offer["get"]) - set(b):
+            offer["status"] = "void"
+            continue
+        new_b = [p for p in b if p not in offer["get"]] + offer["give"]
+        new_a = [p for p in a if p not in offer["give"]] + offer["get"]
+        try:
+            _check_fit(league, new_a, players)
+            _check_fit(league, new_b, players)
+            fits = True
+        except LeagueError:
+            fits = False
+        if fits and judge([players[p] for p in b if p in players], [players[p] for p in new_b if p in players]) > 0:
+            _complete_trade(league, offer, now, "exchanged")
+        else:
+            offer["status"] = "declined"
+            _log(league, now, f"{_team_name(league, offer['to'])} declined your trade offer.", [sender])
+    return answered
 
 
 def review_trade(league: dict, actor: str, trade_id: str, approve: bool, now: float) -> None:
@@ -503,4 +650,7 @@ def view_for(league: dict, user: str) -> dict:
     shown["lineups"] = {t: v for t, v in league["lineups"].items() if t == team}  # others see it once the week starts
     if user != league["commissioner"]:
         shown.pop("code")
+        shown["invites"] = []
+    else:
+        shown["invites"] = [i for i in league.get("invites", []) if i["status"] == "pending"]
     return shown

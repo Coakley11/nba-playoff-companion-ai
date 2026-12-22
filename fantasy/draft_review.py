@@ -39,3 +39,24 @@ def review(picks: list[dict], ranks: dict[str, int], teams: list[dict]) -> dict:
         out[t["id"]] = {"name": t["name"], "grade": grade(fmean(g["value"] for g in mine) / n),
                         "value": round(fmean(g["value"] for g in mine), 1), "best": best, "worst": worst}
     return {"picks": graded, "teams": out}
+
+
+def board(teams: list[dict], picks: list[dict], names: dict[str, str]) -> list[dict]:
+    """The classic draft board: one row per round, one column per team in draft order, each cell the player taken
+    (with the price in an auction). Works for finished and unfinished drafts, live or saved."""
+    order = [t["id"] for t in teams]
+    label = {t["id"]: t["name"] for t in teams}
+    taken: dict[str, list[dict]] = {t: [] for t in order}
+    for p in sorted(picks, key=lambda p: p["number"]):
+        if p["team_id"] in taken:
+            taken[p["team_id"]].append(p)
+    rounds = max((len(v) for v in taken.values()), default=0)
+    rows = []
+    for r in range(rounds):
+        row = {"Round": r + 1}
+        for t in order:
+            got = taken[t][r] if r < len(taken[t]) else None
+            name = names.get(got["player_id"], got.get("name", "")) if got else ""
+            row[label[t]] = f"{name} (${got['price']})" if got and got.get("price") is not None else name
+        rows.append(row)
+    return rows

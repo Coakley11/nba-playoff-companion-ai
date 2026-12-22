@@ -10,6 +10,7 @@ import secrets
 from collections.abc import Callable
 from typing import Any
 
+from fantasy import auction as au
 from fantasy import draft as dr
 from fantasy import league as lg
 from fantasy import season
@@ -51,7 +52,8 @@ def open_room(store: Store, league_id: str, actor: str, pool: list[dict], *, shu
     if shuffle:
         random.SystemRandom().shuffle(order)
     teams = [{"id": t, "name": league["teams"][t]["name"]} for t in order]
-    draft = dr.new_draft(teams, pool, Settings.from_state(league["settings"]))
+    settings = Settings.from_state(league["settings"])
+    draft = (au.new_auction if settings.draft_type == "auction" else dr.new_draft)(teams, pool, settings)
     draft.pop("pool")
     draft["pool_id"] = secrets.token_hex(8)
     _put(store, "pool", league_id, {"id": draft["pool_id"], "players": pool})
@@ -84,8 +86,20 @@ def poll(store: Store, league_id: str, now: float, viewer_team: str | None = Non
     """What a screen shows. Whichever screen notices first makes any pick that is due, and the first pick's clock
     starts when the manager on the clock sees the board (``viewer_team``)."""
     draft = load(store, league_id)
+    if draft and dr.countdown_due(draft, now):
+        def begin(d: dict) -> None:
+            if not dr.countdown_due(d, now):
+                raise _Unchanged
+            dr.start(d, now, armed=False)
+
+        try:
+            draft = act(store, league_id, begin)[0]
+        except (_Unchanged, Conflict):
+            draft = load(store, league_id)
     if not draft or draft["status"] != dr.LIVE:
         return draft
+    if au.is_auction(draft):
+        return _poll_auction(store, league_id, draft, now, viewer_team)
     if dr.should_arm(draft, viewer_team, now):
         def start_clock(d: dict) -> None:
             if not dr.arm(d, now):
@@ -108,6 +122,61 @@ def poll(store: Store, league_id: str, now: float, viewer_team: str | None = Non
         return act(store, league_id, due)[0]
     except (_Unchanged, Conflict):  # another screen got there first
         return load(store, league_id)
+
+
+def _poll_auction(store: Store, league_id: str, draft: dict, now: float, viewer_team: str | None) -> dict | None:
+    if not (au.should_arm(draft, viewer_team, now) or au.due(draft, now)):
+        return draft
+
+    def step(d: dict) -> None:
+        before = d["revision"]
+        if au.should_arm(d, viewer_team, now):
+            dr.arm(d, now)
+        au.advance(d, now)
+        if d["revision"] == before:
+            raise _Unchanged
+
+    try:
+        return act(store, league_id, step)[0]
+    except (_Unchanged, Conflict):  # another screen got there first
+        return load(store, league_id)
+
+
+HERE_SECONDS = 30  # a manager whose screen checked in this recently counts as in the room
+_CHECK_IN_EVERY = 10
+_checked_in: dict[tuple[str, str], float] = {}
+
+
+def check_in(store: Store, league_id: str, team: str, now: float) -> None:
+    """Note that this manager's screen is open. Kept apart from the draft, so being present never changes the
+    board's revision or delays a pick; at most one small write per manager every few seconds."""
+    if now - _checked_in.get((league_id, team), 0.0) < _CHECK_IN_EVERY:
+        return
+    _checked_in[(league_id, team)] = now
+    if len(_checked_in) > 2000:
+        _checked_in.clear()
+
+    def change(d: dict) -> None:
+        d["teams"][team] = now
+
+    try:
+        update(store, "seen", league_id, change, attempts=3)
+    except KeyError:
+        try:
+            store.save_if_revision("seen", league_id, {"teams": {team: now}, "revision": 1}, None)
+        except Exception:
+            pass
+    except Exception:
+        pass  # presence is best effort; the next check-in will land
+
+
+def present(store: Store, league_id: str, now: float) -> set[str]:
+    """Teams whose managers have the room open now. An unreadable record means nobody is shown, not an error."""
+    try:
+        doc = store.load("seen", league_id)
+    except Exception:
+        return set()
+    return {t for t, at in (doc or {}).get("teams", {}).items() if now - at <= HERE_SECONDS}
 
 
 def finish(store: Store, league_id: str, today: Any, last_day: Any, now: float) -> bool:

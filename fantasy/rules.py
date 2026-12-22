@@ -56,6 +56,10 @@ class Settings:
     playoff_teams: int = 4
     waiver_days: int = 1
     trade_review: str = "none"  # "none", or "commissioner": an accepted trade waits for the commissioner
+    waivers: str = "priority"  # "priority" (rolling order) or "faab": blind bids from a virtual season budget
+    faab_budget: int = 100  # virtual dollars for the season; never real money
+    draft_type: str = "snake"  # "snake" or "auction": nominate and bid from a virtual draft budget
+    auction_budget: int = 200
 
     def __post_init__(self) -> None:
         if self.scoring not in (POINTS, CATEGORIES):
@@ -70,6 +74,14 @@ class Settings:
             raise ValueError("playoffs take 2, 4 or 8 teams")
         if self.trade_review not in ("none", "commissioner"):
             raise ValueError("unknown trade review")
+        if self.waivers not in ("priority", "faab"):
+            raise ValueError("unknown waiver system")
+        if not 10 <= int(self.faab_budget) <= 1000:
+            raise ValueError("the waiver budget is 10 to 1000")
+        if self.draft_type not in ("snake", "auction"):
+            raise ValueError("unknown draft type")
+        if not 50 <= int(self.auction_budget) <= 1000 or int(self.auction_budget) < len(self.slots):
+            raise ValueError("the auction budget is 50 to 1000, and at least one per roster spot")
 
     @property
     def roster_size(self) -> int:

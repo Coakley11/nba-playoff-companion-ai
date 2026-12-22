@@ -8,7 +8,8 @@ from typing import Any
 
 from streamlit.errors import StreamlitAPIException
 
-from fantasy import ami, backend, player_cards, rooms, season, weekly
+from fantasy import ami, auction_ui, backend, league_admin, player_cards, rooms, season, weekly
+from fantasy import auction as au
 from fantasy import draft as dr
 from fantasy import league as lg
 from fantasy.rules import CATEGORIES, POINTS, ROSTER_PRESETS, Settings
@@ -24,6 +25,7 @@ from hoops_core.season import eastern_today, season_for
 CURRENT = "fantasy_league_id"
 NOTE = "fantasy_note"
 SCORING = {CATEGORIES: "Nine categories", POINTS: "Points"}
+WAIVERS = {"priority": "Waiver priority", "faab": "Bidding budget (FAAB)"}
 _SAFE = (lg.LeagueError, dr.DraftError, Conflict)
 
 
@@ -99,6 +101,8 @@ def render_leagues(st: Any, source: DataHub, totals: list[dict]) -> None:
         return
     s = Screen(st, source, store, visitor, totals)
     _show_note(st)
+    league_admin.register(s)
+    league_admin.inbox(s)
     try:
         mine = leagues_for(store, visitor.id)
     except Exception:  # database unreachable: say so rather than break the page
@@ -112,6 +116,7 @@ def render_leagues(st: Any, source: DataHub, totals: list[dict]) -> None:
         _league(s, ids[chosen])
         st.divider()
     with st.expander("Create or join a league", expanded=not ids):
+        league_admin.account_caption(s)
         _create(s)
         _join(s)
 
@@ -128,12 +133,20 @@ def _create(s: Screen) -> None:
         roster = s.st.selectbox("Roster", list(ROSTER_PRESETS), index=0)
         review = s.st.checkbox("The commissioner reviews trades before they go through", value=False,
                                help=f"Agreed trades wait up to {lg.REVIEW_HOURS} hours for approval or a veto.")
+        w, x = s.st.columns(2)
+        waivers = w.selectbox("Waivers", ("priority", "faab"), format_func=WAIVERS.get,
+                              help="FAAB: each team gets a virtual season budget and bids blind on players on waivers. "
+                                   "No real money is involved.")
+        budget = x.selectbox("FAAB budget", (100, 200, 500), index=0)
+        kind = s.st.selectbox("Draft", ("snake", "auction"), format_func={"snake": "Snake",
+                              "auction": "Auction: bid from a virtual $200 draft budget"}.get)
         sent = s.st.form_submit_button("Create league")
     if not sent:
         return
     try:
         settings = Settings(scoring=mode, pick_seconds=clock, playoff_teams=2 if size < 6 else 4, slots=ROSTER_PRESETS[roster],
-                            trade_review="commissioner" if review else "none")
+                            trade_review="commissioner" if review else "none", waivers=waivers, faab_budget=budget,
+                            draft_type=kind)
         doc = lg.create(name, s.visitor.id, s.visitor.name, team, settings, size, time.time())
         create(s.store, "league", doc["id"], doc)
     except _SAFE as exc:
@@ -186,6 +199,8 @@ def _lobby(s: Screen, g: dict) -> None:
     st.dataframe([{"Team": g["teams"][m["team"]]["name"], "Manager": m["name"],
                    "": "Commissioner" if u == g["commissioner"] else ""} for u, m in g["members"].items()],
                  hide_index=True, width="stretch")
+    with st.expander("League settings"):
+        league_admin.settings_panel(s, g)
     if not boss:
         st.caption("The commissioner opens the draft room when everyone is in.")
         a, b = st.columns(2)
@@ -196,6 +211,7 @@ def _lobby(s: Screen, g: dict) -> None:
             st.rerun()
         return
     st.markdown(f"Invitation code: **{g['code']}**")
+    league_admin.invite_box(s, g)
     a, b, c = st.columns(3)
     if a.button("Open the draft room", type="primary", key="league_open_room"):
         try:
@@ -252,6 +268,7 @@ def _room(s: Screen, g: dict) -> None:
     st, boss, team = s.st, g["commissioner"] == s.visitor.id, g["members"][s.visitor.id]["team"]
     now = time.time()
     draft = rooms.poll(s.store, g["id"], now, viewer_team=team)
+    rooms.check_in(s.store, g["id"], team, now)
     if not draft:
         st.error("The draft room could not be opened. The commissioner can close it and try again.")
         if boss and st.button("Close the draft room", key="room_close_broken"):
@@ -272,17 +289,33 @@ def _room(s: Screen, g: dict) -> None:
         league = s.store.load("league", g["id"])
         if league and league["status"] != lg.DRAFTING:
             st.rerun()  # the commissioner closed the room
-        st.markdown("Draft order: " + ", ".join(f"{i}. {plain(t['name'])}" for i, t in enumerate(draft["teams"], 1)))
+        _who_is_here(s, g, draft, now)
+        left = dr.countdown_left(draft, now)
+        if left is not None:
+            st.metric("The draft starts in", f"{int(left + 0.99)}s")
         if not boss:
-            st.caption("Waiting for the commissioner to start.")
+            if left is None:
+                st.caption("Waiting for the commissioner to start.")
             return
-        a, b = st.columns(2)
-        if a.button("Start the draft", type="primary", key="room_start"):
-            _room_action(s, g["id"], lambda d: dr.start(d, time.time(), armed=False))
+        a, b, c, d = st.columns(4, vertical_alignment="bottom")
+        if left is None:
+            wait = a.selectbox("Countdown", dr.COUNTDOWNS, index=1, format_func=lambda n: f"{n} seconds",
+                               key="room_countdown")
+            if b.button("Start the countdown", key="room_countdown_start"):
+                _room_action(s, g["id"], lambda x: dr.count_down(x, time.time(), wait))
+                _again(st)
+        elif a.button("Stop the countdown", key="room_stop_countdown"):
+            _room_action(s, g["id"], dr.stop_countdown)
             _again(st)
-        if b.button("Close the draft room", key="room_close"):
+        if c.button("Start the draft", type="primary", key="room_start"):
+            _room_action(s, g["id"], lambda x: dr.start(x, time.time(), armed=False))
+            _again(st)
+        if d.button("Close the draft room", key="room_close"):
             s.do(g["id"], lambda d: lg.cancel_drafting(d, s.visitor.id), "The draft room is closed.")
             st.rerun()
+        return
+    if au.is_auction(draft):
+        _auction_room(s, g, draft, team, boss, now)
         return
     if draft["status"] == dr.PAUSED:
         st.metric("Draft paused", f"{int(draft['left'])}s left")
@@ -305,9 +338,56 @@ def _room(s: Screen, g: dict) -> None:
         if draft["picks"] and b.button("Take back last pick", key="room_undo"):
             _room_action(s, g["id"], lambda d: dr.undo(d, time.time()))
             _again(st)
+        _stand_in(s, g, draft, now)
     _my_draft(s, g, draft, team)
     _boards(s, draft, team)
     _room_chat(s, g)
+
+
+def _auction_room(s: Screen, g: dict, draft: dict, team: str, boss: bool, now: float) -> None:
+    st = s.st
+    auction_ui.status(st, draft, team, now)
+    if draft["deadline"] is None and draft["status"] == dr.LIVE and not draft["lot"]:
+        up = au.nominator(draft)
+        st.caption(f"The clock starts when {plain(up['name'])} opens the draft, or in two minutes at most.")
+    if boss:
+        a, _ = st.columns([1, 4])
+        if draft["status"] == dr.LIVE and a.button("Pause", key="room_pause"):
+            _room_action(s, g["id"], lambda d: dr.pause(d, time.time()))
+            _again(st)
+        if draft["status"] == dr.PAUSED and a.button("Resume", type="primary", key="room_resume"):
+            _room_action(s, g["id"], lambda d: dr.resume(d, time.time()))
+            _again(st)
+        _stand_in(s, g, draft, now)
+    auction_ui.controls(st, draft, team, lambda change: rooms.act(s.store, g["id"], change), f"room_auction_{g['id']}")
+    auction_ui.boards(st, draft, team)
+    _room_chat(s, g)
+
+
+def _stand_in(s: Screen, g: dict, draft: dict, now: float) -> None:
+    """Commissioner: let the app draft for a manager whose screen is not open (Baseball's proxy for absent teams).
+    The manager can switch it off again from their own screen."""
+    here = rooms.present(s.store, g["id"], now)
+    away = [t for t in draft["teams"] if not t["auto"] and t["id"] not in here]
+    if not away:
+        return
+    names = {t["id"]: t["name"] for t in away}
+    a, b = s.st.columns([3, 1], vertical_alignment="bottom")
+    who = a.selectbox("Away from the room", list(names), format_func=names.get, key="room_standin_pick")
+    if b.button("Draft for them", key="room_standin"):
+        _room_action(s, g["id"], lambda d: dr.set_auto(d, who, True))
+        _again(s.st)
+
+
+def _who_is_here(s: Screen, g: dict, draft: dict, now: float) -> None:
+    """Who has the room open, so the commissioner can see everyone is ready before starting."""
+    here = rooms.present(s.store, g["id"], now)
+    marks = [f"{'🟢' if t['id'] in here else '⚪'} {plain(t['name'])}" for t in draft["teams"]]
+    s.st.markdown("In the room: " + " · ".join(marks))
+    missing = [t for t in draft["teams"] if t["id"] not in here and not t["auto"]]
+    if missing:
+        s.st.caption(f"{len(missing)} of {len(draft['teams'])} managers have not opened the room. Anyone away when "
+                     "their pick comes is picked for automatically when the clock runs out.")
 
 
 def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
@@ -357,6 +437,11 @@ def _boards(s: Screen, draft: dict, team: str) -> None:
     b.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": players[p["player_id"]]["name"],
                   "How": {"manual": "", "queue": "From queue", "auto": "Automatic"}[p["source"]]}
                  for p in reversed(draft["picks"][-24:])], hide_index=True, width="stretch")
+    if draft["picks"] and s.st.toggle("Show the draft board", key="room_board_open"):
+        from fantasy.draft_review import board
+
+        s.st.dataframe(board(draft["teams"], draft["picks"], {k: v["name"] for k, v in players.items()}),
+                       hide_index=True, width="stretch")
 
 
 # --- during the season --------------------------------------------------------------------------------------
@@ -388,8 +473,9 @@ def _season(s: Screen, g: dict) -> None:
         st.success(f"{plain(g['teams'][g['champion']]['name'])} won {plain(g['name'])}.")
     if not s.source.offers("player_games"):
         st.warning("The current data source has no player game statistics, so weeks cannot be scored yet.")
-    tabs = st.tabs(["Matchup", "My team", "Free agents", "Trades", "Standings", "Talk", "News"])
-    for tab, draw in zip(tabs, (_matchup, _my_team, _free_agents, _trades, _table, _talk, _news)):
+    tabs = st.tabs(["Matchup", "My team", "Free agents", "Trades", "Standings", "Talk", "News", "League"])
+    for tab, draw in zip(tabs, (_matchup, _my_team, _free_agents, _trades, _table, _talk, _news,
+                                league_admin.settings_panel)):
         with tab:
             draw(s, g)
 
@@ -480,9 +566,16 @@ def _free_agents(s: Screen, g: dict) -> None:
     add = a.selectbox("Add", ["", *free], key=f"fa_add_{g['revision']}", format_func=add_label)
     drop = b.selectbox("Drop", ["", *g["rosters"][team]], key=f"fa_drop_{g['revision']}",
                        format_func=lambda p: _name(players, p) if p else "Nobody")
+    bid = 0
+    if lg.faab(g):
+        left = lg.budget_left(g, team)
+        st.caption(f"Waiver budget left: **\\${left}** of \\${g['settings']['faab_budget']} (virtual, not real money). "
+                   "Players on waivers go to the highest blind bid; ties go by waiver priority.")
+        if add in held:
+            bid = int(st.number_input("Your bid", 0, max(left, 0), 0, 1, key=f"fa_bid_{g['revision']}"))
     if st.button("Put in a claim" if add in held else "Make the move", key="fa_go"):
         if add in held:
-            s.do(g["id"], lambda d: lg.claim(d, s.visitor.id, add, drop or None, time.time()), "Claim saved.")
+            s.do(g["id"], lambda d: lg.claim(d, s.visitor.id, add, drop or None, time.time(), bid), "Claim saved.")
         else:
             s.do(g["id"], lambda d: lg.add_drop(d, s.visitor.id, add or None, drop or None, players, time.time()), "Done.")
         st.rerun()
@@ -508,7 +601,8 @@ def _free_agents(s: Screen, g: dict) -> None:
             st.caption("Ranked by value times expected games this week. An estimate, not a guarantee.")
     for c in g["claims"]:
         x, y = st.columns([4, 1])
-        x.markdown(f"Claim: {_name(players, c['add'])}" + (f", dropping {_name(players, c['drop'])}" if c["drop"] else ""))
+        x.markdown(f"Claim: {_name(players, c['add'])}" + (f", dropping {_name(players, c['drop'])}" if c["drop"] else "")
+                   + (f", bid \\${c.get('bid', 0)}" if lg.faab(g) else ""))
         if y.button("Cancel", key=f"claim_{c['id']}"):
             s.do(g["id"], lambda d, i=c["id"]: lg.cancel_claim(d, s.visitor.id, i))
             st.rerun()
@@ -575,7 +669,8 @@ def _trades(s: Screen, g: dict) -> None:
 
 def _table(s: Screen, g: dict) -> None:
     s.st.dataframe([{"Place": r["rank"], "Team": r["name"], "W": r["W"], "L": r["L"], "T": r["T"],
-                     "For": round(r["for"], 1), "Against": round(r["against"], 1)} for r in lg.standings(g)],
+                     "For": round(r["for"], 1), "Against": round(r["against"], 1),
+                     **({"FAAB left": lg.budget_left(g, r["team"])} if lg.faab(g) else {})} for r in lg.standings(g)],
                    hide_index=True, width="stretch")
     for i, rnd in enumerate(g["bracket"], 1):
         s.st.markdown(f"**Playoff round {i}**")

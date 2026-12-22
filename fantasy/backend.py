@@ -7,7 +7,7 @@ the Suite's production project by accident.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -24,6 +24,7 @@ class Closed(Exception):
 class Visitor:
     id: str
     name: str
+    username: str = field(default="", compare=False)  # the account name others invite; "" if unknown
 
 
 _stores: dict[tuple, Store] = {}
@@ -59,19 +60,24 @@ def store() -> Store:
 
 def visitor(st: Any) -> Visitor:
     """The signed-in account. Without sign-in, only local development gets an identity."""
-    from suite_auth import AUTH_USER_ID_KEY, current_auth_email, is_auth_enabled, is_authenticated
+    from suite_auth import (AUTH_USER_ID_KEY, current_auth_email, is_auth_enabled, is_authenticated,
+                            resolve_auth_external_id)
 
     ss = st.session_state
     if is_auth_enabled():
         uid = str(ss.get(AUTH_USER_ID_KEY) or "").strip()
         if not is_authenticated(ss) or not uid:
             raise Closed("Sign in to create or join a league.")
-        return Visitor(uid, current_auth_email(ss).split("@")[0] or "Manager")
+        try:
+            username = resolve_auth_external_id(ss)  # the Suite's unique account name
+        except Exception:
+            username = ""
+        return Visitor(uid, current_auth_email(ss).split("@")[0] or "Manager", username)
     if setting("league_store").lower() != "local":
         raise Closed("Leagues need sign-in, which is turned off here.")
     if setting("league_dev_users").lower() == "on" and (name := str(st.query_params.get("dev_user") or "").strip()):
-        return Visitor(f"dev:{name}", name)
+        return Visitor(f"dev:{name}", name, name)
     from suite_workspace import get_active_workspace_id
 
     name = str(get_active_workspace_id(st))
-    return Visitor(f"local:{name}", name.replace("_", " ").title())
+    return Visitor(f"local:{name}", name.replace("_", " ").title(), name)

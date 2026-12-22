@@ -90,8 +90,45 @@ Done on `feature/basketball-roadmap-2027`, with tests:
 - **F3:** trade offers expire after three days; counter-offers; optional commissioner review with veto; suggested
   add/drop moves; player comparison.
 
-Still open: lobby countdown and presence; invites by account name; settings changes after the draft with review;
-FAAB and auction drafts (owner decision); turning a mock draft into a league team.
+## Progress, December 22 (afternoon)
+
+- **Lobby:** start countdown (10, 30, 60 or 120 seconds; "Start the draft" still starts at once) that begins the
+  draft on every screen once; who has the room open, kept in its own record so presence never touches the draft's
+  revision or delays a pick (Baseball's chat lesson, applied to presence).
+- **Invitations by account name** (Baseball's `fantasy_league_invites` rules): the commissioner finds the account,
+  confirms it, then sends; the invitation records the account id, so a name that later moves to someone else does
+  not carry it; no self-invites, no duplicates, 14-day expiry, withdraw, accept-and-join in one step, decline seen
+  only by the commissioner. Invited accounts never see the code or other managers' accounts. Codes still work.
+- **Commissioner settings after the draft** (Baseball's `league_official_settings`): review the difference and its
+  consequences, confirm, optional reason, settings history every manager can read. Roster slots, draft type and the
+  waiver system are fixed once players are drafted; scoring is fixed once any week is final; playoff size until the
+  playoffs start; waiver days and trade review always.
+- **Draft continuation and recovery:** a mock draft is saved after every pick, so a reload or a lost connection
+  offers it back ("Continue that draft", reopened paused); finishing replaces the saved copy; quitting removes it.
+- **Mock draft to league team:** "Play a season with this team" turns a finished mock draft (live or saved) into a
+  practice season: the same rosters against the computer teams, on the NBA calendar, with the full league screens.
+  Computer teams set their best lineup weekly and accept a trade only when it clearly helps them. It is saved with
+  the account, like saved drafts, so it works without the league database.
+- **FAAB** (optional league setting; virtual dollars): blind bids, highest wins, ties by waiver priority, winner pays
+  its bid; bids stay private until awarded; standings show budget left. Waiver priority stays the default.
+- **Auction drafts** (optional; virtual $200 by default): rotating nominations, bids must keep $1 for every empty
+  spot, a 12-second bidding clock after each bid, computer teams bid by proxy up to a fair price (each a little
+  differently), absent managers are nominated for at $1 when their clock runs out. Works in the mock simulator and in
+  the shared league room (same safe saves). After the draft: what each team paid against our fair price. Snake stays
+  the default.
+- **Player photos** (owner approval 2026-12-22): `fantasy/player_photo_index.json`, 420 of 499 current players, each
+  under CC BY, CC BY-SA, CC0 or public domain with author, licence link and source page shown on the card ("cropped").
+  The 26 images Commons flags for personality rights show initials until the publicity review. Never on practice
+  players; images load lazily from Wikimedia, sized in advance, and any failure leaves the badge, so drafting never
+  waits for a photo. Turn on with `[basketball] player_photos = "wikimedia"`.
+
+**The skipped Fantasy test** is `test_friends_draft_and_play_a_season_together[database]`: three managers in separate
+sessions create a league, join by code, draft together, start the season, talk, trade and play a matchup, against a
+real PostgreSQL + PostgREST. Without that database it skips; `db/verify_on_vm.sh` builds one inside a VM job and runs
+it there. The `[local]` half runs in every suite.
+
+Still open: a shared lobby countdown for resuming a paused league draft once every team is back (Baseball's resume
+rule); private messages in league talk; custom point weights in the create form (editable in settings).
 
 ## 5. Phases
 

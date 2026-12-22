@@ -94,10 +94,25 @@ def due(league: dict, today: date, now: float) -> bool:
     week = current_week(league, today)
     if any(league["waived"].get(c["add"], 0) <= now for c in league["claims"]):
         return True
+    computers = lg.computer_teams(league)
+    if any(t["status"] == "open" and t["to"] in computers for t in league["trades"]):
+        return True
     if any((t["status"] == "open" and now - t["at"] > lg.TRADE_DAYS * 86400)
            or (t["status"] == "review" and now - t["accepted_at"] > lg.REVIEW_HOURS * 3600) for t in league["trades"]):
         return True
     return week >= 1 and (str(week) not in league["locked"] or league["scored"] < week - 1)
+
+
+def _computer_gain(league: dict) -> Callable[[list, list], float]:
+    from fantasy.trades import lineup_value
+
+    settings = Settings.from_state(league["settings"])
+    margin = 0.5 if settings.scoring == "categories" else 1.5  # the same clear margin as suggested moves
+
+    def gain(before: list, after: list) -> float:
+        return lineup_value(after, settings) - lineup_value(before, settings) - margin
+
+    return gain
 
 
 def tick(league: dict, today: date, players: dict[str, dict], lines: Lines, now: float) -> bool:
@@ -106,6 +121,8 @@ def tick(league: dict, today: date, players: dict[str, dict], lines: Lines, now:
         return False
     changed = lg.process_waivers(league, players, now) > 0
     before = [t["status"] for t in league["trades"]]
+    if lg.computer_teams(league):
+        lg.answer_for_computers(league, players, now, _computer_gain(league))
     lg.expire_trades(league, now)
     changed = changed or before != [t["status"] for t in league["trades"]]
     week = current_week(league, today)

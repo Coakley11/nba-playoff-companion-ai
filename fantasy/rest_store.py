@@ -8,7 +8,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-_TABLES = {"league": "basketball_leagues", "draft": "basketball_drafts", "pool": "basketball_pools"}
+_TABLES = {"league": "basketball_leagues", "draft": "basketball_drafts", "pool": "basketball_pools",
+           "seen": "basketball_presence", "account": "basketball_accounts"}
 
 
 class RestStore:
