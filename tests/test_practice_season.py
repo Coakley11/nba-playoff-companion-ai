@@ -1,7 +1,7 @@
 """A finished mock draft becomes a season against the computer teams (Baseball's simulator-to-league conversion)."""
 
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -130,3 +130,71 @@ def test_the_season_button_waits_briefly_for_a_calendar_that_is_still_loading():
 def test_the_usual_last_day_matches_recent_seasons():
     assert [ps.usual_last_day(s) for s in ("2023-24", "2024-25", "2025-26", "2026-27")] == [
         date(2024, 4, 14), date(2025, 4, 13), date(2026, 4, 12), date(2027, 4, 11)]
+
+
+def test_an_estimated_calendar_is_corrected_when_the_real_one_loads_without_touching_played_weeks():
+    draft = finished(4)
+    league = ps.from_draft(compact(draft, "x"), "me", "You", "My team", TODAY, LAST, 0)
+    league["calendar_estimated"] = True
+    before = len(league["schedule"])
+    first_weeks = [list(w) for w in league["schedule"][:3]]
+    league["results"] = [{"week": 1}, {"week": 2}, {"week": 3}]
+    note = ps.correct_calendar(league, date(2027, 3, 28))  # two weeks shorter than the estimate
+    assert "calendar_estimated" not in league and league["calendar_last_day"] == "2027-03-28"
+    assert len(league["schedule"]) == before - 2 and "weeks" in note
+    assert [list(w) for w in league["schedule"][:3]] == first_weeks
+    assert ps.correct_calendar(league, date(2027, 3, 1)) is None  # nothing estimated any more
+
+
+def test_an_estimated_calendar_never_cuts_weeks_already_played():
+    draft = finished(4)
+    league = ps.from_draft(compact(draft, "x"), "me", "You", "My team", TODAY, LAST, 0)
+    league["calendar_estimated"] = True
+    before = len(league["schedule"])
+    league["results"] = [{"week": w} for w in range(1, before + 1)]
+    assert ps.correct_calendar(league, date(2027, 2, 1)) is None
+    assert len(league["schedule"]) == before and "calendar_estimated" not in league
+
+
+def test_simulated_games_are_repeatable_realistic_and_follow_the_calendar():
+    from fantasy import simulate
+
+    star = {"id": "p1", "name": "A", "team": "BOS", "availability": 1.0,
+            "stats": {"PTS": 27.0, "REB": 8.0, "AST": 5.0, "STL": 1.2, "BLK": 0.6, "TOV": 3.0, "FGM": 9.5,
+                      "FGA": 19.5, "FG3M": 3.0, "FTM": 5.0, "FTA": 6.0}}
+    bench = {**star, "id": "p2", "availability": 0.0}
+    game = lambda d, h, a: {"type": "regular", "date": d, "home": {"tricode": h}, "away": {"tricode": a}}  # noqa: E731
+    cal = [game(date(2027, 1, 4), "BOS", "NYK"), game(date(2027, 1, 6), "MIA", "BOS"), game(date(2027, 1, 20), "BOS", "LAL")]
+    week = simulate.week_lines([star, bench], cal, date(2027, 1, 4), date(2027, 1, 10))
+    assert [r["date"] for r in week] == [date(2027, 1, 4), date(2027, 1, 6)]  # his games only; p2 never plays
+    assert week == simulate.week_lines([star, bench], cal, date(2027, 1, 4), date(2027, 1, 10))
+    assert all(r["simulated"] and r["game_id"].startswith("simulated-") for r in week)
+    many = [simulate.line(star, date(2027, 1, 1) + timedelta(days=i)) for i in range(300)]
+    for s in many:
+        assert s["FGM"] <= s["FGA"] and s["FTM"] <= s["FTA"] and s["FG3M"] <= s["FGM"]
+        assert s["PTS"] == 2 * (s["FGM"] - s["FG3M"]) + 3 * s["FG3M"] + s["FTM"]
+    assert 22 < sum(s["PTS"] for s in many) / 300 < 32  # near his average
+    assert simulate.week_lines([star], cal, date(2027, 2, 15), date(2027, 2, 21)) == []  # no games that week
+    assert len(simulate.week_lines([star], None, date(2027, 2, 15), date(2027, 2, 21))) in (3, 4)  # no calendar
+
+
+def test_computer_teams_pick_up_a_clearly_better_free_agent_at_most_once_a_week():
+    from fantasy.lineup import roster_fits
+
+    draft = finished(4)
+    league = ps.from_draft(compact(draft, "x"), "me", "You", "My team", TODAY, LAST, 0)
+    settings = Settings()
+    players = {p["id"]: dict(p) for p in build_pool(PracticeSupplier(today=lambda: TODAY).player_totals("2026-27"),
+                                                   settings, teams=4, min_games=1)}
+    mine = league["members"]["me"]["team"]
+    cpu = sorted(lg.computer_teams(league))[0]
+    weak = league["rosters"][cpu][0]
+    players[weak]["value"] = -50.0  # say he has collapsed
+    before_mine = list(league["rosters"][mine])
+    assert lg.computer_pickups(league, players, 0, 1, 0.5) >= 1
+    assert weak not in league["rosters"][cpu] and len(league["rosters"][cpu]) == len(settings.slots)
+    assert roster_fits([players[p] for p in league["rosters"][cpu]], settings.slots)
+    assert league["rosters"][mine] == before_mine  # never your team
+    assert weak in league["waived"] and "dropped" in league["log"][-1]["text"]
+    assert lg.computer_pickups(league, players, 0, 1, 0.5) == 0  # once a week
+    assert lg.computer_pickups(league, players, 0, 2, 1000.0) == 0  # nobody clearly better

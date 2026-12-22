@@ -126,6 +126,11 @@ def tick(league: dict, today: date, players: dict[str, dict], lines: Lines, now:
     lg.expire_trades(league, now)
     changed = changed or before != [t["status"] for t in league["trades"]]
     week = current_week(league, today)
+    if lg.computer_teams(league):
+        margin = 0.5 if league["settings"]["scoring"] == "categories" else 1.5
+        week_before = dict(league.get("computer_moves", {}))
+        lg.computer_pickups(league, players, now, week, margin)
+        changed = changed or league.get("computer_moves", {}) != week_before
     for w in range(1, week + 1):
         if str(w) not in league["locked"]:
             # If nobody visited during a week, it is locked now, with the rosters as they are.

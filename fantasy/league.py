@@ -324,6 +324,43 @@ def add_drop(league: dict, user: str, add: str | None, drop: str | None, players
     _log(league, now, f"{_team_name(league, team)} {' and '.join(n for n in names if n)}.")
 
 
+def computer_pickups(league: dict, players: dict, now: float, week: int, margin: float) -> int:
+    """Computer teams (practice seasons only) manage their rosters like a sensible manager: at most one move a week,
+    the best free agent for their weakest player, and only when he is clearly better. Returns the moves made."""
+    if league["status"] not in (ACTIVE, PLAYOFFS) or week < 1:
+        return 0
+    done, moves = league.setdefault("computer_moves", {}), 0
+    taken = {p for r in league["rosters"].values() for p in r}
+    free = sorted((p for p in players if p not in taken and not _on_waivers(league, p, now)),
+                  key=lambda p: -players[p].get("value", 0))[:12]
+    for team in sorted(computer_teams(league)):
+        if done.get(team) == week:
+            continue
+        done[team] = week
+        roster = sorted(league["rosters"][team], key=lambda p: (players.get(p) or {}).get("value", -99))
+        for drop in roster[:3]:
+            low = (players.get(drop) or {}).get("value", -99)
+            add = next((p for p in free if players[p].get("value", 0) - low >= margin and _fits(league, team, p, drop,
+                                                                                               players)), None)
+            if add:
+                _swap(league, team, add, drop, players, now)
+                free.remove(add)
+                moves += 1
+                _log(league, now, f"{_team_name(league, team)} added {_player_name(players, add)} and dropped "
+                                  f"{_player_name(players, drop)}.")
+                break
+    return moves
+
+
+def _fits(league: dict, team: str, add: str, drop: str, players: dict) -> bool:
+    roster = [p for p in league["rosters"][team] if p != drop] + [add]
+    try:
+        _check_fit(league, roster, players)
+    except LeagueError:
+        return False
+    return True
+
+
 def _player_name(players: dict, player: str) -> str:
     return (players.get(player) or {}).get("name") or "a player"
 

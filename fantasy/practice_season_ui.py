@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import time
+from datetime import date, timedelta
 from typing import Any
 
 from fantasy import backend
 from fantasy import league as lg
 from fantasy import practice_season as ps
+from fantasy import season, simulate
+from fantasy.league_ui import Screen
+from fantasy.rules import Settings
 from hoops_core.provider import DataHub
 from hoops_core.season import eastern_today, season_for
 
@@ -47,11 +51,132 @@ def start_button(st: Any, where: Any, entry: dict, source: DataHub, key: str = "
     except lg.LeagueError as exc:
         st.error(str(exc))
         return
+    league["calendar_last_day"] = last.isoformat()
     if estimated:
         league["calendar_estimated"] = True
     ps.begin(st.session_state, league)
     st.session_state[VIEW] = "practice"
-    st.success("Your practice season is ready. Open Leagues to set your first lineup.")
+    st.success("Your practice season is ready. Open Leagues to set your first lineup."
+               + (" Its dates are estimated until the NBA calendar loads." if estimated else ""))
+
+
+def _calendar(st: Any, store: ps.SessionStore, league: dict, source: DataHub) -> dict:
+    """Label estimated dates, and correct them as soon as the real calendar is available."""
+    if not league.get("calendar_estimated"):
+        return league
+    last = _last_day(source, eastern_today(source.now()), wait=0)
+    if last is None:
+        day = league.get("calendar_last_day", "")
+        when = f" ({_day(day)})" if day else ""
+        st.info("**Estimated calendar.** The NBA calendar has not loaded yet, so this season assumes the regular season "
+                f"ends on its usual last day{when}. Week dates and the number of weeks are estimates, and will be "
+                "corrected automatically once the calendar loads.", icon=":material/event_upcoming:")
+        return league
+    note = ps.correct_calendar(league, last)
+    if store.save_if_revision("league", league["id"], {**league, "revision": league["revision"] + 1}, league["revision"]):
+        league = ps.current(store) or league
+    if note:
+        st.success(note)
+    return league
+
+
+def _day(iso: str) -> str:
+    from datetime import date
+
+    d = date.fromisoformat(iso)
+    return f"{d:%A}, {d:%B} {d.day}, {d.year}"
+
+
+class PracticeScreen(Screen):
+    """The league screens for a practice season, which may be played ahead of the NBA calendar. Weeks the NBA has
+    finished are scored from real games; weeks it has not played yet are simulated, and labelled as simulated."""
+
+    LAG = timedelta(days=2)  # real game lines for a week are complete about a day and a half after it ends
+
+    def __init__(self, st: Any, source: DataHub, store: Any, visitor: backend.Visitor, totals: list[dict],
+                 league: dict) -> None:
+        super().__init__(st, source, store, visitor, totals)
+        self.real_today = self.today
+        clock = league.get("clock")
+        if clock and date.fromisoformat(clock) > self.today:
+            self.today = date.fromisoformat(clock)
+        self._ahead = (self.today - self.real_today).days * 86400
+
+    def now(self) -> float:
+        return time.time() + self._ahead
+
+    def _simulate(self, end: date) -> bool:
+        return self._ahead > 0 and end + self.LAG > self.real_today
+
+    def _fake(self, league: dict, start: date, end: date) -> list[dict]:
+        schedule = self.source.schedule(season_for(start))
+        return simulate.week_lines(self.pool(league), schedule.data if schedule.ok else None, start, end)
+
+    def tick(self, league: dict, players: dict[str, dict], now: float) -> bool:
+        played: set[int] = set()
+
+        def lines(start: date, end: date) -> list[dict] | None:
+            if not self._simulate(end):
+                return self.lines(start, end)
+            played.add((start - date.fromisoformat(league["start"])).days // 7 + 1)
+            return self._fake(league, start, end)
+
+        changed = season.tick(league, self.today, players, lines, now)
+        if played:
+            league["simulated_weeks"] = sorted(set(league.get("simulated_weeks", [])) | played)
+        return changed
+
+    def week_so_far(self, league: dict, start: date, end: date) -> list[dict] | None:
+        if not self._simulate(end):
+            return super().week_so_far(league, start, end)
+        return self._fake(league, start, min(end, self.today - timedelta(days=1)))
+
+    def simulated(self, league: dict, week: int) -> bool:
+        return week in league.get("simulated_weeks", []) or self._simulate(season.bounds(league, week)[1])
+
+
+def _play_ahead(st: Any, store: ps.SessionStore, league: dict, s: PracticeScreen) -> None:
+    """Move the season's own clock forward: finish this week and start the next, or play to the end."""
+    if league["status"] not in (lg.ACTIVE, lg.PLAYOFFS):
+        return
+    week = season.current_week(league, s.today)
+    total = len(league["schedule"]) + season._rounds(Settings.from_state(league["settings"]))
+    with st.container(border=True):
+        st.markdown("**Play ahead of the NBA calendar**")
+        st.caption("Weeks the NBA has already played are scored from real games. To play the rest of your season "
+                   "now, play ahead: weeks the NBA has not played yet are **simulated** from each player's per-game "
+                   "averages, with game-to-game variation and missed games, and are labelled as simulated. Set your "
+                   "lineup in My team before each week.")
+        a, b = st.columns(2)
+        label = "Start week 1" if week == 0 else f"Finish week {week} and start week {week + 1}"
+        if a.button(label, key="season_next_week", type="primary"):
+            _move(st, store, league, date.fromisoformat(league["start"]) + timedelta(weeks=week))
+        if b.button("Play the rest of the season", key="season_play_out",
+                    help="Every remaining week, regular season and playoffs, with your current lineup."):
+            _move(st, store, league, date.fromisoformat(league["start"]) + timedelta(weeks=total + 1))
+        done = league.get("simulated_weeks") or []
+        if done:
+            st.caption(f"Simulated so far: week{'s' if len(done) > 1 else ''} {_spans(done)}.")
+
+
+def _move(st: Any, store: ps.SessionStore, league: dict, day: date) -> None:
+    now = store.load("league", league["id"]) or league
+    clock = max(day, date.fromisoformat(now.get("clock") or day.isoformat()))
+    store.save_if_revision("league", now["id"], {**now, "clock": clock.isoformat(), "revision": now["revision"] + 1},
+                           now["revision"])
+    st.rerun()
+
+
+def _spans(weeks: list[int]) -> str:
+    """[1, 2, 3, 5] -> '1-3 and 5'."""
+    runs: list[list[int]] = []
+    for w in sorted(weeks):
+        if runs and w == runs[-1][-1] + 1:
+            runs[-1].append(w)
+        else:
+            runs.append([w])
+    parts = [f"{r[0]}–{r[-1]}" if len(r) > 1 else str(r[0]) for r in runs]
+    return ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]
 
 
 def render(st: Any, source: DataHub, totals: list[dict]) -> bool:
@@ -67,12 +192,18 @@ def render(st: Any, source: DataHub, totals: list[dict]) -> bool:
     view = st.radio("Show", list(views), format_func=views.get, horizontal=True, key=VIEW, label_visibility="collapsed")
     if view != "practice":
         return False
-    from fantasy.league_ui import Screen, _league, _show_note
+    from fantasy.league_ui import _bring_up_to_date, _league, _show_note
 
-    s = Screen(st, source, store, YOU, totals)
     _show_note(st)
     st.caption("Your mock-draft team against the computer teams. Computer teams set their best lineup every week and "
                "accept a trade only when it clearly helps them.")
+    league = _calendar(st, store, league, source)
+    s = PracticeScreen(st, source, store, YOU, totals, league)
+    if league["status"] in (lg.ACTIVE, lg.PLAYOFFS):
+        league = _bring_up_to_date(s, league)  # before the controls, so they show the season as it now stands
+    if s.today > s.real_today:
+        st.caption(f"Season date: {_day(s.today.isoformat())} (played ahead of the NBA calendar).")
+    _play_ahead(st, store, league, s)
     _league(s, league)
     with st.expander("End this practice season"):
         sure = st.checkbox("Yes, delete this practice season", key="season_end_sure")

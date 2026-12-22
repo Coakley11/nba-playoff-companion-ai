@@ -76,3 +76,40 @@ def test_bracket_rows_say_where_each_series_stands():
     assert all(r["state"].startswith("Tied") or " lead " in r["state"] for r in open_)
     assert {bracket.ROUNDS[r["round"]] for r in rows} == {"First round", "Conference semifinals", "Conference finals",
                                                           "NBA Finals"}
+
+
+def test_the_rooting_guide_ranks_other_series_by_what_they_mean_for_your_title_chance():
+    games = upto(date(2026, 4, 25))  # first round under way
+    guide = bracket.rooting_guide(games, TABLE, "NYK", sims=400)
+    assert guide and all("NYK" not in r["teams"] for r in guide)
+    assert len(guide) <= 7 and [r["swing"] for r in guide] == sorted((r["swing"] for r in guide), reverse=True)
+    for r in guide:
+        other = next(t for t in r["teams"] if t != r["root_for"])
+        assert r["if"][r["root_for"]] >= r["if"][other]
+    assert guide == bracket.rooting_guide(games, TABLE, "NYK", sims=400)  # the same answer every time
+    start = bracket.round_chances(games, TABLE, sims=400, seed=11)["NYK"][3]
+    assert abs(guide[0]["now"] - start) < 1e-9
+    assert bracket.rooting_guide(SEASON, TABLE, "BOS") == []  # out already
+
+
+def test_the_rooting_guide_shows_under_the_bracket_when_asked():
+    from streamlit.testing.v1 import AppTest
+
+    page = '''
+import sys
+sys.path[:0] = [%r, %r]
+from datetime import date
+import streamlit as st
+from hoops_fixtures import provider
+from hoops_core.sourced import Sourced
+from hoops_core.standings import from_results
+from companion import ui
+season = provider().schedule("2025-26").data
+games = [g for g in season if g["date"] < date(2026, 4, 25)]
+ui.render_bracket(st, Sourced(games, fetched_at=1.0), Sourced(from_results(season), fetched_at=1.0), "NYK")
+''' % (str(Path(__file__).parent), str(Path(__file__).parent.parent))
+    at = AppTest.from_string(page, default_timeout=60).run()
+    assert not at.exception and len(at.dataframe) == 2
+    at.toggle(key="companion_rooting").set_value(True).run()
+    assert not at.exception and len(at.dataframe) == 3
+    assert any("Rooting guide for the Knicks" in str(m.value) for m in at.markdown)

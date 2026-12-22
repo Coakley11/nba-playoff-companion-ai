@@ -259,6 +259,38 @@ def render_bracket(st: Any, schedule: Sourced, standings: Sourced, team: str) ->
                      hide_index=True, width="stretch")
     st.caption(f"{wp.LABEL}: series chances from each team's season ratings and home court in the 2-2-1-1-1 format, "
                "simulated from the bracket as it stands. Estimates, not guarantees.")
+    if team and odds.get(team, [0] * 4)[3] > 0 and st.toggle("Show my rooting guide", key="companion_rooting",
+                                                             help="Which results elsewhere help your title chance most."):
+        _render_rooting(st, schedule, standings, team)
+
+
+_rooting: dict = {}
+
+
+def _render_rooting(st: Any, schedule: Sourced, standings: Sourced, team: str) -> None:
+    """Every other open series, with your title chance if each side wins, most important first."""
+    key = (schedule.fetched_at, len(schedule.data or []), team)
+    with _odds_lock:
+        if key not in _rooting:
+            with st.spinner("Working out which results help you most..."):
+                _rooting.clear()
+                _rooting[key] = bracket.rooting_guide(schedule.data or [], standings.data or [], team)
+        guide = _rooting[key]
+    shown = [r for r in guide if r["swing"] >= 0.005]
+    nick = teams.nickname
+    if not shown:
+        st.caption("No other series changes your title chance by much right now.")
+        return
+    st.markdown(f"**Rooting guide for the {nick(team)}**: your title chance is {playoff_odds.percent(guide[0]['now'])} now.")
+    st.dataframe([{"Series": f"{nick(r['teams'][0])} vs {nick(r['teams'][1])}",
+                   "Where it stands": "-".join(str(r["wins"].get(t, 0)) for t in r["teams"]),
+                   "Root for": nick(r["root_for"]),
+                   "Your title chance if they win": playoff_odds.percent(r["if"][r["root_for"]]),
+                   "If they lose": playoff_odds.percent(r["if"][next(t for t in r["teams"] if t != r["root_for"])])}
+                  for r in shown], hide_index=True, width="stretch")
+    st.caption(f"{wp.LABEL}: the rest of the playoffs simulated with each result in turn, using the same random numbers, "
+               "so the difference comes from the result. A team you would rather avoid later is usually the one to root "
+               "against now.")
 
 
 def series_history_line(games: list[dict], team: str) -> str:

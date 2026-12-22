@@ -110,7 +110,11 @@ def round_chances(games: list[dict], standings: list[dict], sims: int = 3000, se
     series = series_list(games, standings)
     if len([s for s in series if s["round"] == 1]) != 8:
         return {}
-    rating, seeds = ratings(games), {r["tricode"]: r["rank"] for r in standings}
+    return _simulate(series, ratings(games), standings, sims, seed)
+
+
+def _simulate(series: list[dict], rating: dict, standings: list[dict], sims: int, seed: int) -> dict[str, list[float]]:
+    seeds = {r["tricode"]: r["rank"] for r in standings}
     wins = {r["tricode"]: r["wins"] for r in standings}
     rng, won = random.Random(seed), defaultdict(lambda: [0, 0, 0, 0])
     first = [i for i, s in enumerate(series) if s["round"] == 1]
@@ -133,6 +137,33 @@ def round_chances(games: list[dict], standings: list[dict], sims: int = 3000, se
                 won[t][rnd - 1] += 1
     teams = {t for s in series if s["round"] == 1 for t in s["teams"]}
     return {t: [n / sims for n in won[t]] for t in teams}
+
+
+def rooting_guide(games: list[dict], standings: list[dict], team: str, sims: int = 1000,
+                  seed: int = 11) -> list[dict]:
+    """For every open series ``team`` is not in: its title chance if each side wins, biggest difference first.
+    Every outcome is simulated with the same random numbers, so a difference comes from the result, not chance."""
+    series = series_list(games, standings)
+    if len([s for s in series if s["round"] == 1]) != 8:
+        return []
+    rating = ratings(games)
+    base = _simulate(series, rating, standings, sims, seed).get(team, [0.0] * 4)
+    if base[3] <= 0:
+        return []
+    out = []
+    for i, s in enumerate(series):
+        if s["winner"] or team in s["teams"]:
+            continue
+        a, b = s["teams"]
+        chance = {}
+        for w, other in ((a, b), (b, a)):
+            forced = list(series)
+            forced[i] = {**s, "wins": {w: 4, other: min(3, s["wins"].get(other, 0))}, "winner": w}
+            chance[w] = _simulate(forced, rating, standings, sims, seed).get(team, [0.0] * 4)[3]
+        best = a if chance[a] >= chance[b] else b
+        out.append({"round": s["round"], "teams": (a, b), "wins": dict(s["wins"]), "root_for": best,
+                    "if": chance, "now": base[3], "swing": abs(chance[a] - chance[b])})
+    return sorted(out, key=lambda r: -r["swing"])
 
 
 def title_chances(games: list[dict], standings: list[dict], sims: int = 3000, seed: int = 7) -> dict[str, float]:
@@ -158,12 +189,15 @@ def _meetings(series: list[dict], alive: list[str], rnd: int, seeds: dict[str, i
 def _play(teams: tuple, wins: dict, home: str, rating: dict, rng: random.Random) -> str:
     a, b = teams
     x, y = wins.get(a, 0), wins.get(b, 0)
+    draws = [rng.random() for _ in range(7)]  # always seven, so every series uses the same random numbers whatever
+    k = 0                                     # happened before it (lets the rooting guide compare outcomes fairly)
     while x < 4 and y < 4:
         at_home_a = HOME_GAMES[x + y] == (home == a)
-        if rng.random() < game_chance(a, b, at_home_a, rating):
+        if draws[k] < game_chance(a, b, at_home_a, rating):
             x += 1
         else:
             y += 1
+        k += 1
     return a if x == 4 else b
 
 
