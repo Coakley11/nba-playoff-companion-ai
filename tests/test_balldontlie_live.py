@@ -39,6 +39,14 @@ def hub_for(games, now):
     return pv.DataHub(supplier, None, clock=lambda: now[0]), calls
 
 
+def test_the_last_minute_of_a_quarter_has_a_clock_and_an_estimate():
+    """Seen live on 2026-12-21: "Q1 :49.2". It was read as no clock, so the game lost its estimate."""
+    g = bdl.normalize(playing(LAKERS, 1, "Q1 :49.2", "1st Qtr", (24, 30)))
+    assert g["clock_seconds"] == 49.2
+    b = briefing.build("LAL", [g], [], NOON, focus=g)
+    assert any(" chance the Lakers win" in line.text for line in b.lines)
+
+
 def test_real_games_are_read_as_they_are():
     done, ahead = bdl.normalize(DONE), bdl.normalize(LAKERS)
     assert done["status"] == "final" and sum(done["home"]["periods"]) == done["home"]["score"]
@@ -53,7 +61,7 @@ def test_only_the_cup_final_is_left_out_of_the_standings():
 
 
 @pytest.mark.parametrize("raw,seconds", [("5:23", 323), ("Q3 5:23", 323), ("OT1 0:09", 9), ("12:00", 720), ("44.1", 44.1),
-                                         ("0:04.5", 4.5), ("", None), (None, None), ("Final", None), ("99:99", None)])
+                                         ("0:04.5", 4.5), ("Q1 :49.2", 49.2), (":20.8", 20.8), ("Q4 :00.0", 0.0), ("", None), (None, None), ("Final", None), ("99:99", None)])
 def test_clock_formats(raw, seconds):
     assert bdl._clock(raw) == seconds
 
@@ -194,3 +202,9 @@ def test_a_late_game_stays_on_screen_after_midnight_eastern():
 
     ui._load(Source())
     assert asked == [date(2026, 12, 21)] and ui.LATE_GAMES == timedelta(hours=5)
+
+
+def test_the_game_picker_text_does_not_change_during_a_game():
+    early, later = bdl.normalize(playing(LAKERS, 1, "9:00", "1st Qtr", (10, 8))), bdl.normalize(playing(LAKERS))
+    assert ui._pick_label(early, "LAL") == ui._pick_label(later, "LAL") == "★ Pacers at Lakers, Mon Dec 21, 10:00 PM ET"
+    assert "70" in ui._game_label(later, "LAL")  # the list of today's games still shows the score
