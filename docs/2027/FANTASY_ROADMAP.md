@@ -77,6 +77,22 @@ Legend: ✅ done in Basketball · 🟡 partly · ⬜ not yet · ➕ Basketball h
 - **Projections:** per-game rates × expected games × availability; replacement level by position for scarcity.
 - **Trades:** value by lineup change, category balance and games remaining.
 
+## Progress, December 22
+
+Done on `feature/basketball-roadmap-2027`, with tests:
+
+- **F1:** Decision-style coach with positional scarcity and survival odds (Baseball's formula had its sign reversed;
+  Basketball uses the intended direction); first-pick clock starts when that manager sees the board; accent-free
+  search; best weekly lineup; Baseball's shared-league security scenarios as tests. Concurrency already matched
+  Baseball's lessons (row-checked saves, chat separate from picks).
+- **F2:** player cards with team-coloured initials badges and an optional credited photo source (off); draft grades;
+  named saved drafts; save for later and continue (paused, same identity); chat in the draft room; roster presets.
+- **F3:** trade offers expire after three days; counter-offers; optional commissioner review with veto; suggested
+  add/drop moves; player comparison.
+
+Still open: lobby countdown and presence; invites by account name; settings changes after the draft with review;
+FAAB and auction drafts (owner decision); turning a mock draft into a league team.
+
 ## 5. Phases
 
 - **F1, foundations (now):** Decision Score and survival odds; pick-clock and concurrency rules with Baseball's test
