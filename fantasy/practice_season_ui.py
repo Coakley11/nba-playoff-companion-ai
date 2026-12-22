@@ -159,6 +159,21 @@ def _play_ahead(st: Any, store: ps.SessionStore, league: dict, s: PracticeScreen
             st.caption(f"Simulated so far: week{'s' if len(done) > 1 else ''} {_spans(done)}.")
 
 
+def _season_tiles(st: Any, league: dict, s: "PracticeScreen") -> None:
+    """Where the season stands, keeping real and simulated weeks apart."""
+    from fantasy import look
+
+    if not league.get("start"):
+        return
+    simulated = len(league.get("simulated_weeks") or [])
+    scored = league.get("scored", 0)
+    regular = len(league["schedule"])
+    look.tiles(st, [("Season date", _day(s.today.isoformat()), "played ahead" if s.today > s.real_today else "today"),
+                    ("Weeks from real games", str(max(0, scored - simulated)), "NBA statistics"),
+                    ("Weeks simulated", str(simulated), "not real NBA results"),
+                    ("Regular season", f"{min(scored, regular)} of {regular} weeks", "then the playoffs")], "league")
+
+
 def _move(st: Any, store: ps.SessionStore, league: dict, day: date) -> None:
     now = store.load("league", league["id"]) or league
     clock = max(day, date.fromisoformat(now.get("clock") or day.isoformat()))
@@ -194,15 +209,21 @@ def render(st: Any, source: DataHub, totals: list[dict]) -> bool:
         return False
     from fantasy.league_ui import _bring_up_to_date, _league, _show_note
 
+    from fantasy import look
+
+    look.styles(st)
+    look.section(st, "league", "🏟️", "Practice season",
+                 "Your mock-draft team against the computer teams, through a full season and playoffs.")
     _show_note(st)
-    st.caption("Your mock-draft team against the computer teams. Computer teams set their best lineup every week and "
-               "accept a trade only when it clearly helps them.")
+    st.caption("Your mock-draft team against the computer teams. Computer teams set their best lineup every week, "
+               "pick up free agents, offer you trades now and then, and accept a trade only when it clearly helps them.")
     league = _calendar(st, store, league, source)
     s = PracticeScreen(st, source, store, YOU, totals, league)
     if league["status"] in (lg.ACTIVE, lg.PLAYOFFS):
         league = _bring_up_to_date(s, league)  # before the controls, so they show the season as it now stands
     if s.today > s.real_today:
         st.caption(f"Season date: {_day(s.today.isoformat())} (played ahead of the NBA calendar).")
+    _season_tiles(st, league, s)
     _play_ahead(st, store, league, s)
     _league(s, league)
     with st.expander("End this practice season"):

@@ -131,6 +131,11 @@ def tick(league: dict, today: date, players: dict[str, dict], lines: Lines, now:
         week_before = dict(league.get("computer_moves", {}))
         lg.computer_pickups(league, players, now, week, margin)
         changed = changed or league.get("computer_moves", {}) != week_before
+        from fantasy.trades import lineup_value
+
+        settings = Settings.from_state(league["settings"])
+        changed = lg.computer_offers(league, players, now, week, lambda ps: lineup_value(ps, settings), margin) > 0 \
+            or changed
     for w in range(1, week + 1):
         if str(w) not in league["locked"]:
             # If nobody visited during a week, it is locked now, with the rosters as they are.

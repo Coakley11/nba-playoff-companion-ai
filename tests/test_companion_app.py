@@ -47,12 +47,14 @@ def go(app, page):
 
 def test_every_page_opens_and_says_the_data_is_recorded(app):
     app.run()
-    assert not app.exception and app.title[0].value == "My Team Today"
+    assert not app.exception and any('role="heading" aria-level="1">My Team Today<' in str(m.value)
+                                     for m in app.markdown)
     first = page_text(app)
     assert "Basketball Companion" in first and "Playoff picture" in first and "Nothing on this page is live" in first
     assert "Legacy watch" in first and "Ask about this" not in str([t.label for t in app.text_input])  # AI is off
     live = go(app, "Live Game Center")
     assert "What it takes" in live or "Momentum" in live or "chance the" in live
+    assert 'class="hk-game"' in live and "What this game means for the Knicks" in live  # scoreboard and stakes
     assert "Knicks" in go(app, "Standings")
     legacy = go(app, "Legacy Tracker")
     assert "Official franchise rankings" in legacy and "132 more to pass Walt Frazier" in legacy
