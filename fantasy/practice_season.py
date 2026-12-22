@@ -84,6 +84,16 @@ def from_draft(entry: dict, owner: str, owner_name: str, team_name: str, today: 
     return league
 
 
+def usual_last_day(season: str):
+    """The second Sunday of April, when the NBA regular season has ended in recent seasons (April 14 2024, April 13
+    2025, April 12 2026). Used only when the real calendar has not loaded yet."""
+    from datetime import date, timedelta
+
+    april = date(int(season[:4]) + 1, 4, 1)
+    first_sunday = april + timedelta(days=(6 - april.weekday()) % 7)
+    return first_sunday + timedelta(days=7)
+
+
 def current(store: SessionStore) -> dict | None:
     keys = store.keys("league")
     return store.load("league", keys[0]) if keys else None

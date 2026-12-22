@@ -38,16 +38,17 @@ def start_button(st: Any, where: Any, entry: dict, source: DataHub, key: str = "
                              "lineups, free agents, trades, standings and playoffs."):
         return
     today = eastern_today(source.now())
-    last = _last_day(source, today)
-    if last is None:
-        st.warning("The NBA calendar is still loading, and the season needs it to set the weeks. Try again in a minute; "
-                   "your draft is saved.")
-        return
+    last = _last_day(source, today, wait=4.0)
+    estimated = last is None
+    if estimated:  # the calendar is still loading: the regular season's usual last day is close enough to set weeks
+        last = ps.usual_last_day(season_for(today))
     try:
         league = ps.from_draft(entry, YOU.id, YOU.name, "My team", today, last, time.time())
     except lg.LeagueError as exc:
         st.error(str(exc))
         return
+    if estimated:
+        league["calendar_estimated"] = True
     ps.begin(st.session_state, league)
     st.session_state[VIEW] = "practice"
     st.success("Your practice season is ready. Open Leagues to set your first lineup.")
