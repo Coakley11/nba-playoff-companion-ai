@@ -36,6 +36,7 @@ _PERSIST_KEYS = (
     "QA_MODE",
     "ULTRA_FAST_VALIDATION_MODE",
     "HOME_DASH_LIVE_UPDATES",
+    "fantasy_saved_drafts",
     "manual_live_enabled",
     # Page sub-state
     "legacy_tracker_player",

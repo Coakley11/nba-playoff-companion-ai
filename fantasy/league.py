@@ -1,0 +1,449 @@
+"""A fantasy league: members, commissioner powers, rosters, trades, waivers, schedule and standings.
+
+The league is one plain document. Every change goes through a function here that takes the acting user's id
+and checks what that user may do; pages never edit the document directly.
+"""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Callable
+
+from fantasy.lineup import roster_fits
+from fantasy.rules import Settings
+
+FORMING, DRAFTING, ACTIVE, PLAYOFFS, COMPLETE = "forming", "drafting", "active", "playoffs", "complete"
+_CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
+DAY = 86400
+
+
+class LeagueError(Exception):
+    """An action the rules do not allow. The message is safe to show."""
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}_{secrets.token_hex(6)}"
+
+
+def _code() -> str:
+    return "".join(secrets.choice(_CODE_LETTERS) for _ in range(8))
+
+
+def _text(value: str, label: str, limit: int = 40) -> str:
+    clean = " ".join(str(value or "").split())
+    if not clean:
+        raise LeagueError(f"{label} cannot be empty.")
+    if len(clean) > limit:
+        raise LeagueError(f"{label} can be at most {limit} characters.")
+    return clean
+
+
+def create(name: str, owner: str, owner_name: str, team_name: str, settings: Settings, size: int, now: float) -> dict:
+    if not 2 <= size <= 16 or size < settings.playoff_teams:
+        raise LeagueError("A league has 2 to 16 teams, and at least as many as make the playoffs.")
+    league = {"id": _id("lg"), "name": _text(name, "League name"), "size": size, "status": FORMING,
+              "commissioner": owner, "code": _code(), "settings": settings.to_state(), "members": {}, "teams": {},
+              "rosters": {}, "waived": {}, "claims": [], "priority": [], "trades": [], "schedule": [],
+              "results": [], "bracket": [], "champion": None, "start": None, "lineups": {}, "locked": {}, "scored": 0, "log": [], "messages": [], "created": now, "revision": 0}
+    _seat(league, owner, owner_name, team_name)
+    return league
+
+
+def _seat(league: dict, user: str, user_name: str, team_name: str) -> str:
+    clean = _text(team_name, "Team name")
+    if clean.casefold() in {t["name"].casefold() for t in league["teams"].values()}:
+        raise LeagueError("Another team already has that name.")
+    team = _id("tm")
+    league["members"][user] = {"name": _text(user_name, "Your name"), "team": team}
+    league["teams"][team] = {"name": clean, "owner": user}
+    league["rosters"][team] = []
+    league["priority"].append(team)
+    return team
+
+
+def _log(league: dict, now: float, text: str, users: list[str] | None = None) -> None:
+    """``users`` limits who sees the entry; None means the whole league."""
+    league["log"].append({"at": now, "text": text, "users": users})
+
+
+def _member_team(league: dict, user: str) -> str:
+    if user not in league["members"]:
+        raise LeagueError("You are not in this league.")
+    return league["members"][user]["team"]
+
+
+def team_of(league: dict, user: str) -> str:
+    return _member_team(league, user)
+
+
+def _commissioner(league: dict, user: str) -> None:
+    if user != league["commissioner"]:
+        raise LeagueError("Only the commissioner can do that.")
+
+
+def _team_name(league: dict, team: str) -> str:
+    return league["teams"][team]["name"]
+
+
+# --- membership -------------------------------------------------------------------------------------------
+
+def join(league: dict, user: str, user_name: str, team_name: str, code: str, now: float) -> str:
+    if not secrets.compare_digest(str(code).strip().upper().encode(), league["code"].encode()):
+        raise LeagueError("That invitation code is not valid.")
+    if user in league["members"]:
+        raise LeagueError("You are already in this league.")
+    if league["status"] != FORMING:
+        raise LeagueError("This league has already drafted.")
+    if len(league["members"]) >= league["size"]:
+        raise LeagueError("This league is full.")
+    team = _seat(league, user, user_name, team_name)
+    _log(league, now, f"{_team_name(league, team)} joined the league.")
+    return team
+
+
+def new_code(league: dict, user: str) -> str:
+    """Replace the invitation code, so old invitations stop working."""
+    _commissioner(league, user)
+    league["code"] = _code()
+    return league["code"]
+
+
+def remove_member(league: dict, actor: str, user: str, now: float) -> None:
+    """Leave, or be removed by the commissioner, before the draft."""
+    if actor != user:
+        _commissioner(league, actor)
+    team = _member_team(league, user)
+    if user == league["commissioner"]:
+        raise LeagueError("Hand the league to another commissioner first.")
+    if league["status"] != FORMING:
+        raise LeagueError("Teams cannot leave after the draft.")
+    name = _team_name(league, team)
+    del league["members"][user], league["teams"][team], league["rosters"][team]
+    league["priority"].remove(team)
+    _log(league, now, f"{name} left the league.")
+
+
+def hand_over(league: dict, actor: str, user: str, now: float) -> None:
+    _commissioner(league, actor)
+    _member_team(league, user)
+    league["commissioner"] = user
+    _log(league, now, f"{league['members'][user]['name']} is now the commissioner.")
+
+
+def change_settings(league: dict, actor: str, settings: Settings, now: float) -> None:
+    _commissioner(league, actor)
+    if league["status"] != FORMING:
+        raise LeagueError("Settings are locked once the league has drafted.")
+    if settings.playoff_teams > league["size"]:
+        raise LeagueError("More teams would make the playoffs than are in the league.")
+    league["settings"] = settings.to_state()
+    _log(league, now, "The commissioner changed the league settings.")
+
+
+# --- rosters ----------------------------------------------------------------------------------------------
+
+def check_ready_to_draft(league: dict, actor: str) -> None:
+    _commissioner(league, actor)
+    if league["status"] not in (FORMING, DRAFTING):
+        raise LeagueError("This league has already drafted.")
+    if len(league["teams"]) < league["settings"]["playoff_teams"]:
+        raise LeagueError(f"The playoffs need {league['settings']['playoff_teams']} teams. Invite more managers, or "
+                          "lower the playoff size in the settings.")
+
+
+def start_drafting(league: dict, actor: str) -> None:
+    """No joining, leaving or settings changes while the draft room is open."""
+    check_ready_to_draft(league, actor)
+    league["status"] = DRAFTING
+
+
+def cancel_drafting(league: dict, actor: str) -> None:
+    _commissioner(league, actor)
+    if league["status"] != DRAFTING:
+        raise LeagueError("There is no open draft room to close.")
+    league["status"] = FORMING
+
+
+def finish_draft(league: dict, actor: str, rosters: dict[str, list[str]], weeks: int, now: float,
+                 *, start: str | None = None) -> None:
+    """``start``: the first Monday of play, as an ISO date."""
+    _commissioner(league, actor)
+    if league["status"] not in (FORMING, DRAFTING):
+        raise LeagueError("This league has already drafted.")
+    everyone = [p for r in rosters.values() for p in r]
+    if set(rosters) != set(league["teams"]) or len(everyone) != len(set(everyone)):
+        raise LeagueError("The draft results do not match this league's teams.")
+    league["rosters"] = {t: list(r) for t, r in rosters.items()}
+    league["schedule"] = round_robin(list(league["teams"]), weeks)
+    league["start"] = start
+    league["status"] = ACTIVE
+    _log(league, now, "The draft is complete. Rosters are set.")
+
+
+def owner_of(league: dict, player: str) -> str | None:
+    return next((t for t, r in league["rosters"].items() if player in r), None)
+
+
+def _in_season(league: dict) -> None:
+    if league["status"] not in (ACTIVE, PLAYOFFS):
+        raise LeagueError("Roster moves open after the draft.")
+
+
+def _check_fit(league: dict, roster: list[str], players: dict[str, dict]) -> None:
+    """``players`` maps ids to at least {"positions": [...]}."""
+    slots = league["settings"]["slots"]
+    if len(roster) > len(slots):
+        raise LeagueError("That would put the roster over its limit. Drop someone too.")
+    if not roster_fits([players.get(p) or {"positions": []} for p in roster], slots):
+        raise LeagueError("Those players do not fit the league's roster slots.")
+
+
+def _on_waivers(league: dict, player: str, now: float) -> bool:
+    return league["waived"].get(player, 0) > now
+
+
+def _swap(league: dict, team: str, add: str | None, drop: str | None, players: dict, now: float) -> None:
+    roster = list(league["rosters"][team])
+    if drop:
+        if drop not in roster:
+            raise LeagueError("You can only drop a player on your own team.")
+        roster.remove(drop)
+    if add:
+        if owner_of(league, add):
+            raise LeagueError("That player is already on a team.")
+        roster.append(add)
+        _check_fit(league, roster, players)
+    league["rosters"][team] = roster
+    if add:
+        league["waived"].pop(add, None)
+    if drop:
+        league["waived"][drop] = now + league["settings"]["waiver_days"] * DAY
+        for t in league["trades"]:
+            if t["status"] == "open" and drop in t["give"] + t["get"]:
+                t["status"] = "void"
+
+
+def add_drop(league: dict, user: str, add: str | None, drop: str | None, players: dict, now: float) -> None:
+    team = _member_team(league, user)
+    _in_season(league)
+    if not add and not drop:
+        raise LeagueError("Choose a player to add or drop.")
+    if add and _on_waivers(league, add, now):
+        raise LeagueError("That player is on waivers. Put in a claim instead.")
+    _swap(league, team, add, drop, players, now)
+    names = [f"added {_player_name(players, add)}" if add else "", f"dropped {_player_name(players, drop)}" if drop else ""]
+    _log(league, now, f"{_team_name(league, team)} {' and '.join(n for n in names if n)}.")
+
+
+def _player_name(players: dict, player: str) -> str:
+    return (players.get(player) or {}).get("name") or "a player"
+
+
+def claim(league: dict, user: str, add: str, drop: str | None, now: float) -> str:
+    team = _member_team(league, user)
+    _in_season(league)
+    if not _on_waivers(league, add, now):
+        raise LeagueError("That player is not on waivers.")
+    if drop and drop not in league["rosters"][team]:
+        raise LeagueError("You can only drop a player on your own team.")
+    if any(c["team"] == team and c["add"] == add for c in league["claims"]):
+        raise LeagueError("You already have a claim on that player.")
+    entry = {"id": _id("wc"), "team": team, "add": add, "drop": drop, "at": now}
+    league["claims"].append(entry)
+    return entry["id"]
+
+
+def cancel_claim(league: dict, user: str, claim_id: str) -> None:
+    team = _member_team(league, user)
+    keep = [c for c in league["claims"] if not (c["id"] == claim_id and c["team"] == team)]
+    if len(keep) == len(league["claims"]):
+        raise LeagueError("You have no such claim.")
+    league["claims"] = keep
+
+
+def process_waivers(league: dict, players: dict, now: float) -> int:
+    """Award every claim whose waiting period is over, by waiver priority; winners go to the back."""
+    awarded = 0
+    due = {c["add"] for c in league["claims"] if not _on_waivers(league, c["add"], now)}
+    while True:
+        ready = [c for c in league["claims"] if c["add"] in due]
+        if not ready:
+            return awarded
+        c = min(ready, key=lambda c: (league["priority"].index(c["team"]), c["at"]))
+        league["claims"].remove(c)
+        owner = league["teams"][c["team"]]["owner"]
+        try:
+            _swap(league, c["team"], c["add"], c["drop"], players, now)
+        except LeagueError as exc:
+            _log(league, now, f"Your claim for {_player_name(players, c['add'])} did not go through: {exc}", [owner])
+            continue
+        awarded += 1
+        league["priority"].remove(c["team"])
+        league["priority"].append(c["team"])
+        _log(league, now, f"{_team_name(league, c['team'])} claimed {_player_name(players, c['add'])} off waivers.")
+
+
+# --- trades -----------------------------------------------------------------------------------------------
+
+def propose_trade(league: dict, user: str, to_team: str, give: list[str], get: list[str], now: float) -> str:
+    team = _member_team(league, user)
+    _in_season(league)
+    if to_team not in league["teams"] or to_team == team:
+        raise LeagueError("Choose another team to trade with.")
+    if not give or not get or len(set(give)) != len(give) or len(set(get)) != len(get):
+        raise LeagueError("A trade needs at least one player from each side.")
+    if set(give) - set(league["rosters"][team]) or set(get) - set(league["rosters"][to_team]):
+        raise LeagueError("Every player must be on the team trading them.")
+    offer = {"id": _id("tr"), "from": team, "to": to_team, "give": list(give), "get": list(get), "status": "open",
+             "at": now}
+    league["trades"].append(offer)
+    _log(league, now, f"{_team_name(league, team)} sent you a trade offer.", [league["teams"][to_team]["owner"]])
+    return offer["id"]
+
+
+def _open_trade(league: dict, trade_id: str) -> dict:
+    offer = next((t for t in league["trades"] if t["id"] == trade_id), None)
+    if not offer or offer["status"] != "open":
+        raise LeagueError("That offer is no longer open.")
+    return offer
+
+
+def answer_trade(league: dict, user: str, trade_id: str, accept: bool, players: dict, now: float) -> None:
+    team = _member_team(league, user)
+    offer = _open_trade(league, trade_id)
+    if team != offer["to"]:
+        raise LeagueError("Only the team that received this offer can answer it.")
+    sender = league["teams"][offer["from"]]["owner"]
+    if not accept:
+        offer["status"] = "declined"
+        _log(league, now, f"{_team_name(league, team)} declined your trade offer.", [sender])
+        return
+    a, b = league["rosters"][offer["from"]], league["rosters"][offer["to"]]
+    if set(offer["give"]) - set(a) or set(offer["get"]) - set(b):
+        offer["status"] = "void"
+        raise LeagueError("A player in this offer has moved, so it can no longer go through.")
+    new_a = [p for p in a if p not in offer["give"]] + offer["get"]
+    new_b = [p for p in b if p not in offer["get"]] + offer["give"]
+    for roster in (new_a, new_b):
+        _check_fit(league, roster, players)
+    league["rosters"][offer["from"]], league["rosters"][offer["to"]] = new_a, new_b
+    offer["status"] = "accepted"
+    moved = set(offer["give"]) | set(offer["get"])
+    for t in league["trades"]:
+        if t["status"] == "open" and moved & set(t["give"] + t["get"]):
+            t["status"] = "void"
+    _log(league, now, f"Trade: {_team_name(league, offer['from'])} and {_team_name(league, offer['to'])} exchanged "
+                      f"{len(offer['give'])} for {len(offer['get'])}.")
+
+
+def withdraw_trade(league: dict, user: str, trade_id: str) -> None:
+    offer = _open_trade(league, trade_id)
+    if _member_team(league, user) != offer["from"]:
+        raise LeagueError("Only the team that made this offer can withdraw it.")
+    offer["status"] = "withdrawn"
+
+
+# --- season -----------------------------------------------------------------------------------------------
+
+def round_robin(teams: list[str], weeks: int) -> list[list[tuple[str, str]]]:
+    """Everyone meets everyone before anyone meets twice. With an odd count, one team is off each week."""
+    ring: list[str | None] = list(teams) + ([None] if len(teams) % 2 else [])
+    half, out = len(ring) // 2, []
+    for w in range(weeks):
+        turn = w % (len(ring) - 1)
+        rest = ring[1:]
+        rest = rest[-turn:] + rest[:-turn] if turn else rest
+        row = [ring[0], *rest]
+        pairs = [(row[i], row[-1 - i]) for i in range(half)]
+        out.append([(a, b) for a, b in pairs if a and b])
+    return out
+
+
+def record_week(league: dict, scorer: Callable[[str, str], dict], now: float) -> list[dict]:
+    """Score the next unscored week. ``scorer(team_a, team_b)`` returns ``scoring.matchup`` output."""
+    if league["status"] != ACTIVE:
+        raise LeagueError("There is no regular-season week to score.")
+    week = max((r["week"] for r in league["results"]), default=0) + 1
+    if week > len(league["schedule"]):
+        raise LeagueError("The regular season is over.")
+    rows = []
+    for a, b in league["schedule"][week - 1]:
+        m = scorer(a, b)
+        rows.append({"week": week, "a": a, "b": b, "a_score": m["a_score"], "b_score": m["b_score"],
+                     "winner": {"a": a, "b": b}.get(m["winner"])})
+    league["results"] += rows
+    _log(league, now, f"Week {week} is final.")
+    if week == len(league["schedule"]):
+        _start_playoffs(league, now)
+    return rows
+
+
+def standings(league: dict) -> list[dict]:
+    """By win percentage (a tie is half a win), then score for, then name."""
+    table = {t: {"team": t, "name": v["name"], "W": 0, "L": 0, "T": 0, "for": 0.0, "against": 0.0}
+             for t, v in league["teams"].items()}
+    for r in league["results"]:
+        for me, us, them in ((r["a"], r["a_score"], r["b_score"]), (r["b"], r["b_score"], r["a_score"])):
+            row = table[me]
+            row["for"] += us
+            row["against"] += them
+            row["T" if r["winner"] is None else "W" if r["winner"] == me else "L"] += 1
+    for row in table.values():
+        games = row["W"] + row["L"] + row["T"]
+        row["pct"] = (row["W"] + row["T"] / 2) / games if games else 0.0
+    ordered = sorted(table.values(), key=lambda r: (-r["pct"], -r["for"], r["name"].casefold()))
+    return [{**r, "rank": i} for i, r in enumerate(ordered, 1)]
+
+
+def _start_playoffs(league: dict, now: float) -> None:
+    seeds = [r["team"] for r in standings(league)][: league["settings"]["playoff_teams"]]
+    league["bracket"] = [[{"a": seeds[i], "b": seeds[-1 - i], "winner": None} for i in range(len(seeds) // 2)]]
+    league["seeds"] = seeds
+    league["status"] = PLAYOFFS
+    _log(league, now, "The playoffs are set.")
+
+
+def record_playoff_round(league: dict, scorer: Callable[[str, str], dict], now: float) -> None:
+    """Score the current round. A tie goes to the higher seed; survivors are re-paired best against worst."""
+    if league["status"] != PLAYOFFS:
+        raise LeagueError("The playoffs are not running.")
+    seed = {t: i for i, t in enumerate(league["seeds"])}
+    for game in league["bracket"][-1]:
+        m = scorer(game["a"], game["b"])
+        game.update(a_score=m["a_score"], b_score=m["b_score"],
+                    winner={"a": game["a"], "b": game["b"]}.get(m["winner"]) or min(game["a"], game["b"], key=seed.get))
+    left = sorted((g["winner"] for g in league["bracket"][-1]), key=seed.get)
+    if len(left) == 1:
+        league["champion"], league["status"] = left[0], COMPLETE
+        _log(league, now, f"{_team_name(league, left[0])} won the league.")
+    else:
+        league["bracket"].append([{"a": left[i], "b": left[-1 - i], "winner": None} for i in range(len(left) // 2)])
+
+
+# --- talk and visibility ------------------------------------------------------------------------------------
+
+def post(league: dict, user: str, body: str, now: float) -> None:
+    _member_team(league, user)
+    league["messages"].append({"id": _id("ms"), "user": user, "name": league["members"][user]["name"],
+                               "body": _text(body, "Message", 1000), "at": now})
+    league["messages"] = league["messages"][-500:]
+
+
+def delete_message(league: dict, user: str, message_id: str) -> None:
+    found = next((m for m in league["messages"] if m["id"] == message_id), None)
+    if not found or user not in (found["user"], league["commissioner"]):
+        raise LeagueError("You cannot delete that message.")
+    league["messages"].remove(found)
+
+
+def view_for(league: dict, user: str) -> dict:
+    """What this member may see: others' waiver claims, open offers and private notices are left out."""
+    team = _member_team(league, user)
+    shown = dict(league)
+    shown["claims"] = [c for c in league["claims"] if c["team"] == team]
+    shown["trades"] = [t for t in league["trades"] if t["status"] == "accepted" or team in (t["from"], t["to"])]
+    shown["log"] = [e for e in league["log"] if e["users"] is None or user in e["users"]]
+    shown["lineups"] = {t: v for t, v in league["lineups"].items() if t == team}  # others see it once the week starts
+    if user != league["commissioner"]:
+        shown.pop("code")
+    return shown

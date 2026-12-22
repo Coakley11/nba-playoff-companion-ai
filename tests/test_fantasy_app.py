@@ -1,0 +1,175 @@
+"""Fantasy pages inside the real app, with recorded NBA data."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+sys.path[:0] = [str(Path(__file__).parent), str(ROOT)]
+from hoops_fixtures import provider  # noqa: E402
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+from hoops_core import provider as pv  # noqa: E402
+
+
+@pytest.fixture
+def app(monkeypatch, tmp_path):
+    import requests
+
+    import suite_user_persistence as sup
+    import suite_workspace as ws
+    import suite_workspace_registry as reg
+
+    def blocked(self, method, url, **kwargs):
+        raise requests.ConnectionError(f"network is off in tests: {url}")
+
+    monkeypatch.setattr(requests.sessions.Session, "request", blocked)
+    monkeypatch.setattr(pv, "_default", provider())
+    monkeypatch.setattr(sup, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(ws, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(ws, "_PERSISTED_FILE", tmp_path / "suite_active_workspace.json")
+    monkeypatch.setattr(reg, "REGISTRY_FILE", tmp_path / "workspaces" / "_ownership_registry.json")
+    monkeypatch.setattr(reg, "ACTIVE_DIR", tmp_path / "workspaces" / "_active")
+    return AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=50)
+
+
+def click_a_pick(at):
+    next(b for b in at.button if str(b.key).startswith("mock_pick_") and b.key != "mock_pick_any").click().run()
+    assert not at.exception
+
+
+def test_switch_to_fantasy_and_draft_in_the_real_app(app):
+    app.run()
+    app.sidebar.radio(key="hoops_experience").set_value("Fantasy Basketball").run()
+    assert not app.exception and app.title[0].value == "Fantasy Basketball"
+    app.button(key="mock_start").click().run()
+    click_a_pick(app)
+    picks = app.session_state["fantasy_mock_draft"]["picks"]
+    assert picks[0]["team_id"] == "me" and len(picks) == 19  # the other nine teams picked twice, back to us
+
+
+def test_mock_draft_from_start_to_saved(monkeypatch):
+    """Same page without the rest of the app around it, so all thirteen rounds run quickly."""
+    monkeypatch.setattr(pv, "_default", provider())
+    app = AppTest.from_string("import streamlit as st\nfrom fantasy.ui import render_fantasy_home\nrender_fantasy_home(st)",
+                              default_timeout=20)
+    app.run()
+    app.selectbox(key="mock_teams").select(8).run()
+    app.number_input(key="mock_seat").set_value(3).run()
+    app.button(key="mock_start").click().run()
+    assert not app.exception
+    assert len(app.session_state["fantasy_mock_draft"]["picks"]) == 2  # two computer teams went first
+    app.button(key="mock_pause").click().run()
+    assert app.session_state["fantasy_mock_draft"]["status"] == "paused"
+    app.button(key="mock_resume").click().run()
+    assert max(len(b.options) for b in app.selectbox) <= 40  # long menus freeze browsers after every pick
+    app.toggle(key="mock_queue_open").set_value(True).run()
+    app.text_input(key="mock_queue_search").input("sabonis").run()
+    queue = next(m for m in app.multiselect if m.label == "Queue")
+    assert "Sabonis" in queue.options[0]
+    pool = app.session_state["fantasy_mock_draft"]["pool"]
+    queue.set_value([next(p["id"] for p in pool if "Sabonis" in p["name"])]).run()
+    assert len(app.session_state["fantasy_mock_draft"]["queues"]["me"]) == 1 and not app.exception
+    app.text_input(key="mock_search").input("gobert").run()
+    app.button(key="mock_pick_any").click().run()
+    draft = app.session_state["fantasy_mock_draft"]
+    names = {p["id"]: p["name"] for p in draft["pool"]}
+    assert "Rudy Gobert" in [names[p["player_id"]] for p in draft["picks"] if p["team_id"] == "me"]
+    assert app.session_state["mock_search"] == ""
+    for _ in range(12):
+        click_a_pick(app)
+    draft = app.session_state["fantasy_mock_draft"]
+    assert draft["status"] == "complete" and len(draft["picks"]) == 104
+    assert sum(p["team_id"] == "me" and p["source"] == "manual" for p in draft["picks"]) == 13
+    app.run()
+    assert len(app.session_state["fantasy_saved_drafts"]) == 1  # a rerun does not save it twice
+
+
+@pytest.mark.parametrize("where", ["local", "database"])
+def test_friends_draft_and_play_a_season_together(monkeypatch, tmp_path, where):
+    """Three managers in separate sessions share one league: invite, draft, talk, trade and matchup."""
+    import os
+
+    from fantasy import backend, rooms
+
+    if where == "database":
+        if not os.environ.get("HOOPS_LEAGUE_DB_URL", "").startswith("http://127.0.0.1:"):
+            pytest.skip("no development database here")
+        # Accounts come from sign-in with a real database; here each session is told who it is.
+        monkeypatch.setattr(backend, "visitor", lambda st: backend.Visitor(
+            f"dev:{st.query_params['dev_user']}", st.query_params["dev_user"]))
+    monkeypatch.setattr(pv, "_default", provider())
+    monkeypatch.setenv("HOOPS_LEAGUE_STORE", where)
+    monkeypatch.setenv("HOOPS_LEAGUE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("HOOPS_LEAGUE_DEV_USERS", "on")
+    monkeypatch.delenv("HOOPS_AI", raising=False)
+    page = "import streamlit as st\nfrom fantasy.ui import render_fantasy_home\nrender_fantasy_home(st)"
+
+    def visit(name):
+        at = AppTest.from_string(page, default_timeout=25)
+        at.query_params["dev_user"] = name
+        return at.run()
+
+    def press(at, label):
+        next(b for b in at.button if b.label == label).click().run()
+        assert not at.exception, at.exception
+        return at
+
+    def said(at):
+        return " ".join(str(x.value) for k in (at.markdown, at.success, at.error, at.info, at.caption) for x in k)
+
+    ann = visit("ann")
+    ann.text_input(key="create_team").input("Ann's *Aces*")
+    next(t for t in ann.text_input if t.label == "League name").input("Friday Night")
+    next(x for x in ann.selectbox if x.label == "Teams" and x.key is None).select(4)
+    press(ann, "Create league")
+    store = backend.store()
+    key = next(g["id"] for g in store.for_member("dev:ann") if g["name"] == "Friday Night")
+    code = store.load("league", key)["code"]
+    assert code in said(ann)
+    assert "Friday Night" not in said(visit("eve"))
+    bob, cat = visit("bob"), visit("cat")
+    for at, team in ((bob, "Bob Squad"), (cat, "Cat Pack")):
+        next(t for t in at.text_input if t.label == "Invitation code").input(code.lower())
+        at.text_input(key="join_team").input(team)
+        press(at, "Join league")
+        assert "Friday Night" in said(at) and code not in said(at)
+    press(ann.run(), "Open the draft room")
+    press(ann, "Start the draft")
+
+    screens = {"ann": ann, "bob": bob, "cat": cat}
+    members = {u.split(":")[1]: m["team"] for u, m in store.load("league", key)["members"].items()}
+    from fantasy import draft as dr
+
+    for _ in range(3):  # one full round, each manager on their own screen
+        team = dr.on_clock(rooms.load(store, key))["id"]
+        who = next(n for n, t in members.items() if t == team)
+        others = [n for n in screens if n != who]
+        screens[others[0]].run()
+        assert all(b.disabled for b in screens[others[0]].button if b.label == "Draft")
+        at = screens[who].run()
+        next(b for b in at.button if str(b.key).startswith("room_pick_") and b.key != "room_pick_any").click().run()
+        assert not at.exception
+    assert len(rooms.load(store, key)["picks"]) == 3
+
+    def rest(d):
+        for t in d["teams"]:
+            dr.set_auto(d, t["id"], True)
+
+    rooms.act(store, key, rest)
+    for at in screens.values():
+        at.run()
+        at.run()
+        assert not at.exception, at.exception
+    g = store.load("league", key)
+    assert g["status"] == "active" and all(len(r) == 13 for r in g["rosters"].values())
+    assert g["start"] == "2026-12-21"
+    talk = next(t for t in bob.text_input if t.label == "Message")
+    talk.input("<b>hi</b> [x](http://bad)").run()
+    press(bob, "Send")
+    assert r"\<b\>hi\</b\> \[x\]" in said(cat.run())
+    ask = next(t for t in cat.text_input if t.label == "Ask AMI")
+    ask.input("what are my weak categories?")
+    press(cat, "Ask")
+    assert "Thinnest" in said(cat)

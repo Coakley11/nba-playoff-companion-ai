@@ -1,0 +1,174 @@
+import copy
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from fantasy import league as lg  # noqa: E402
+from fantasy import store as fs  # noqa: E402
+from fantasy.rules import POINTS, Settings  # noqa: E402
+
+S = Settings(scoring=POINTS, slots=("G", "C", "UTIL", "BN"), playoff_teams=2)
+PLAYERS = {f"p{i}": {"name": f"P{i}", "positions": ["PG", "SG"] if i % 2 else ["C"]} for i in range(40)}
+
+
+def new(n=4, settings=S):
+    g = lg.create("Test", "u0", "User 0", "Team 0", settings, max(n, 2), 0)
+    for i in range(1, n):
+        lg.join(g, f"u{i}", f"User {i}", f"Team {i}", g["code"], 0)
+    return g
+
+
+def team(g, i):
+    return g["members"][f"u{i}"]["team"]
+
+
+def drafted(n=4, weeks=3):
+    g = new(n)
+    lg.finish_draft(g, "u0", {team(g, i): [f"p{i * 4 + k}" for k in range(4)] for i in range(n)}, weeks, 0)
+    return g
+
+
+def refused(g, call, *args):
+    before = copy.deepcopy(g)
+    with pytest.raises(lg.LeagueError):
+        call(g, *args)
+    assert g == before
+
+
+def test_joining_rules():
+    g = new(3)
+    g["size"] = 4
+    refused(g, lg.join, "x", "X", "TX", "WRONG", 0)
+    refused(g, lg.join, "u1", "again", "TX", g["code"], 0)
+    refused(g, lg.join, "x", "X", "team 1", g["code"], 0)
+    old = g["code"]
+    lg.new_code(g, "u0")
+    refused(g, lg.join, "x", "X", "TX", old, 0)
+    lg.join(g, "x", "X", "TX", g["code"].lower(), 0)
+    refused(g, lg.join, "y", "Y", "TY", g["code"], 0)
+
+
+def test_only_the_commissioner_runs_the_league():
+    g = new()
+    for call, args in ((lg.new_code, ()), (lg.hand_over, ("u2", 0)), (lg.change_settings, (S, 0)),
+                       (lg.remove_member, ("u2", 0)), (lg.finish_draft, ({}, 3, 0))):
+        refused(g, call, "u1", *args)
+        refused(g, call, "stranger", *args)
+    refused(g, lg.remove_member, "u0", "u0", 0)
+    lg.hand_over(g, "u0", "u1", 0)
+    refused(g, lg.new_code, "u0")
+    lg.remove_member(g, "u0", "u0", 0)
+    assert "u0" not in g["members"] and len(g["rosters"]) == 3
+
+
+def test_add_drop_and_waivers():
+    g = drafted()
+    refused(g, lg.add_drop, "u0", "p30", None, PLAYERS, 0)
+    refused(g, lg.add_drop, "u0", "p5", "p1", PLAYERS, 0)
+    refused(g, lg.add_drop, "u0", "p30", "p5", PLAYERS, 0)
+    lg.add_drop(g, "u0", "p30", "p2", PLAYERS, 100)
+    assert "p30" in g["rosters"][team(g, 0)] and "p2" not in g["rosters"][team(g, 0)]
+    refused(g, lg.add_drop, "u1", "p2", "p4", PLAYERS, 200)
+    lg.claim(g, "u3", "p2", "p12", 200)
+    lg.claim(g, "u1", "p2", "p4", 300)
+    assert lg.process_waivers(g, PLAYERS, 400) == 0
+    assert lg.process_waivers(g, PLAYERS, 100 + lg.DAY) == 1
+    assert "p2" in g["rosters"][team(g, 1)] and "p12" in g["rosters"][team(g, 3)]
+    assert g["priority"][-1] == team(g, 1) and not g["claims"]
+
+
+def test_roster_slots_are_enforced():
+    g = new(2)
+    lg.finish_draft(g, "u0", {team(g, 0): ["p1", "p3", "p5"], team(g, 1): ["p0"]}, 1, 0)
+    refused(g, lg.add_drop, "u0", "p7", None, PLAYERS, 0)
+    lg.add_drop(g, "u0", "p2", None, PLAYERS, 0)
+
+
+def test_trades():
+    g = drafted()
+    refused(g, lg.propose_trade, "u0", team(g, 1), ["p5"], ["p4"], 0)
+    first = lg.propose_trade(g, "u0", team(g, 1), ["p0"], ["p4"], 0)
+    second = lg.propose_trade(g, "u2", team(g, 1), ["p8"], ["p4"], 0)
+    for who in ("u0", "u2", "stranger"):
+        refused(g, lg.answer_trade, who, first, True, PLAYERS, 1)
+    refused(g, lg.withdraw_trade, "u1", first)
+    lg.answer_trade(g, "u1", first, True, PLAYERS, 1)
+    assert "p4" in g["rosters"][team(g, 0)] and "p0" in g["rosters"][team(g, 1)]
+    assert {t["id"]: t["status"] for t in g["trades"]} == {first: "accepted", second: "void"}
+    refused(g, lg.answer_trade, "u1", second, True, PLAYERS, 2)
+    everyone = [p for r in g["rosters"].values() for p in r]
+    assert len(everyone) == len(set(everyone)) == 16
+
+
+def test_members_only_see_what_they_should():
+    g = drafted()
+    lg.add_drop(g, "u0", None, "p2", PLAYERS, 0)
+    lg.claim(g, "u1", "p2", "p4", 1)
+    lg.propose_trade(g, "u0", team(g, 1), ["p0"], ["p5"], 1)
+    mine, other = lg.view_for(g, "u1"), lg.view_for(g, "u3")
+    assert len(mine["claims"]) == len(mine["trades"]) == 1
+    assert other["claims"] == other["trades"] == [] and "code" not in other
+    assert not any("trade offer" in e["text"] for e in other["log"])
+    with pytest.raises(lg.LeagueError):
+        lg.view_for(g, "stranger")
+    with pytest.raises(lg.LeagueError):
+        lg.post(g, "stranger", "hi", 0)
+
+
+@pytest.mark.parametrize("n", [4, 5, 10])
+def test_schedule_is_fair(n):
+    weeks = lg.round_robin([str(i) for i in range(n)], n if n % 2 else n - 1)
+    pairs = [frozenset(g) for w in weeks for g in w]
+    assert len(pairs) == len(set(pairs)) == n * (n - 1) // 2
+    assert all(len({t for g in w for t in g}) == 2 * len(w) for w in weeks)
+
+
+def test_season_to_champion():
+    g = drafted()
+    strength = {team(g, i): i for i in range(4)}
+
+    def score(a, b):
+        x, y = strength[a], strength[b]
+        return {"a_score": x, "b_score": y, "winner": "a" if x > y else "b"}
+
+    for _ in range(3):
+        lg.record_week(g, score, 0)
+    assert [r["team"] for r in lg.standings(g)] == [team(g, i) for i in (3, 2, 1, 0)]
+    assert g["status"] == lg.PLAYOFFS
+    refused(g, lg.record_week, score, 0)
+    lg.record_playoff_round(g, lambda a, b: {"a_score": 1, "b_score": 1, "winner": None}, 0)
+    assert g["champion"] == team(g, 3) and g["status"] == lg.COMPLETE
+
+
+@pytest.mark.parametrize("kind", ["memory", "file"])
+def test_simultaneous_changes_are_all_kept(kind, tmp_path):
+    st = fs.MemoryStore() if kind == "memory" else fs.FileStore(tmp_path)
+    fs.create(st, "league", "a", new())
+
+    def say(i):
+        fs.update(st, "league", "a", lambda d: lg.post(d, f"u{i % 4}", f"m{i}", i), attempts=200)
+
+    with ThreadPoolExecutor(6) as ex:
+        list(ex.map(say, range(24)))
+    doc = st.load("league", "a")
+    assert sorted(m["body"] for m in doc["messages"]) == sorted(f"m{i}" for i in range(24))
+    assert doc["revision"] == 25
+
+
+def test_a_refused_change_is_not_saved_and_leagues_stay_apart(tmp_path):
+    st = fs.FileStore(tmp_path)
+    a, b = new(2), lg.create("Other", "z", "Z", "TZ", S, 2, 0)
+    fs.create(st, "league", a["id"], a)
+    fs.create(st, "league", b["id"], b)
+    with pytest.raises(lg.LeagueError):
+        fs.update(st, "league", a["id"], lambda d: lg.new_code(d, "z"))
+    assert st.load("league", a["id"])["revision"] == 1
+    assert [g["id"] for g in fs.leagues_for(st, "z")] == [b["id"]]
+    assert fs.leagues_for(st, "nobody") == []
+    with pytest.raises(fs.Conflict):
+        fs.create(st, "league", a["id"], a)
+    with pytest.raises(ValueError):
+        st.load("league", "../../secrets")

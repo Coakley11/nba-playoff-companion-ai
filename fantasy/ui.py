@@ -1,0 +1,286 @@
+"""Streamlit pages for Fantasy Basketball."""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+from companion.ui import recorded_banner
+from fantasy import ami, backend
+from fantasy import draft as dr
+from fantasy.rules import CATEGORIES, DEFAULT_SLOTS, POINTS, Settings
+from fantasy.strategy import STRATEGIES, choices
+from fantasy.trades import evaluate, lineup_value
+from fantasy.valuation import build_pool, team_profile
+from fantasy.widgets import choose_anyone, edit_queue
+from hoops_core.provider import DataHub, default_provider
+from hoops_core.season import eastern_today, season_for
+
+DRAFT, SAVED = "fantasy_mock_draft", "fantasy_saved_drafts"
+ME = "me"
+MAX_SAVED = 20
+LABELS = {"FG3M": "3PM", "FG_PCT": "FG%", "FT_PCT": "FT%"}
+SCORING = {CATEGORIES: "Nine categories", POINTS: "Points"}
+
+
+def _label(stat: str) -> str:
+    return LABELS.get(stat, stat)
+
+
+def _table_row(p: dict) -> dict:
+    s = p["stats"]
+    return {"Rank": p["rank"], "Player": p["name"], "Team": p["team"], "Pos": "/".join(p["positions"]) or "?",
+            "Value": round(p["value"], 1), "PTS": round(s["PTS"], 1), "REB": round(s["REB"], 1),
+            "AST": round(s["AST"], 1), "STL": round(s["STL"], 1), "BLK": round(s["BLK"], 1),
+            "3PM": round(s["FG3M"], 1), "TOV": round(s["TOV"], 1), "GP": p["GP"]}
+
+
+def compact(draft: dict, saved_at: str) -> dict:
+    """What a finished draft needs to be shown again, without the whole player pool."""
+    names = {p["id"]: p for p in draft["pool"]}
+    return {"saved_at": saved_at, "scoring": draft["settings"]["scoring"],
+            "teams": [{"id": t["id"], "name": t["name"]} for t in draft["teams"]],
+            "picks": [{"number": p["number"], "team_id": p["team_id"], "name": names[p["player_id"]]["name"],
+                       "source": p["source"]} for p in draft["picks"]]}
+
+
+def _setup(st: Any, totals: list[dict]) -> None:
+    st.markdown("Practise against computer teams that draft from this season's real stats.")
+    a, b, c, d = st.columns(4)
+    teams = a.selectbox("Teams", (8, 10, 12), index=1, key="mock_teams")
+    scoring = b.selectbox("Scoring", list(SCORING), format_func=SCORING.get, key="mock_scoring")
+    seat = c.number_input("Your pick", 1, teams, 1, key="mock_seat")
+    clock = d.selectbox("Seconds per pick", (30, 60, 90), index=1, key="mock_clock")
+    if st.button("Start mock draft", type="primary", key="mock_start"):
+        settings = Settings(scoring=scoring, pick_seconds=clock)
+        order = [{"id": f"cpu{i}", "name": f"Computer {i}", "auto": True} for i in range(1, teams)]
+        order.insert(int(seat) - 1, {"id": ME, "name": "Your team"})
+        try:
+            draft = dr.new_draft(order, build_pool(totals, settings, teams=teams), settings)
+        except dr.DraftError as exc:
+            st.error(str(exc))
+            return
+        dr.start(draft, time.time())
+        st.session_state[DRAFT] = draft
+        st.rerun()
+
+
+def _advance(st: Any, draft: dict) -> list[dict]:
+    try:
+        return dr.advance(draft, time.time())
+    except dr.DraftError as exc:
+        st.error(str(exc))
+        return []
+
+
+def _draft_player(st: Any, draft: dict, player_id: str, number: int) -> None:
+    try:
+        dr.pick(draft, ME, player_id, number, time.time())
+    except dr.DraftError as exc:
+        st.session_state["mock_message"] = str(exc)
+
+
+def _live(st: Any, draft: dict) -> None:
+    _advance(st, draft)
+    if draft["status"] == dr.COMPLETE:
+        _finish(st, draft)
+        return
+    number = len(draft["picks"]) + 1
+
+    @st.fragment(run_every=1)
+    def clock() -> None:
+        if any(p["team_id"] == ME for p in _advance(st, draft)) or draft["status"] == dr.COMPLETE:
+            st.rerun()  # the clock ran out and a pick was made for the user
+        left = dr.seconds_left(draft, time.time()) or 0
+        st.metric(f"Round {(number - 1) // len(draft['teams']) + 1}, pick {number}: you are on the clock", f"{int(left)}s")
+
+    a, b, c = st.columns([3, 1, 1])
+    with a:
+        if draft["status"] == dr.LIVE:
+            clock()
+        else:
+            st.metric("Draft paused", f"{int(draft['left'])}s left")
+    if draft["status"] == dr.LIVE and b.button("Pause", key="mock_pause"):
+        dr.pause(draft, time.time())
+        st.rerun()
+    if draft["status"] == dr.PAUSED and b.button("Resume", type="primary", key="mock_resume"):
+        dr.resume(draft, time.time())
+        st.rerun()
+    if c.button("Quit draft", key="mock_quit"):
+        del st.session_state[DRAFT]
+        st.rerun()
+    if message := st.session_state.pop("mock_message", None):
+        st.warning(message)
+    if draft["status"] == dr.PAUSED:
+        return
+
+    plans = choices(Settings.from_state(draft["settings"]))
+    current = draft["strategies"].get(ME, "balanced")
+    plan = st.selectbox("Your strategy", plans, index=plans.index(current), key="mock_strategy",
+                        format_func=lambda k: STRATEGIES[k]["name"])
+    if plan != current:
+        dr.set_strategy(draft, ME, plan)
+        st.rerun()
+    st.caption(STRATEGIES[plan]["about"])
+    st.markdown("#### Draft coach")
+    for r in dr.recommend(draft, ME):
+        p = r["player"]
+        left_col, right_col = st.columns([5, 1])
+        left_col.markdown(f"**{p['name']}** ({p['team']}, {'/'.join(p['positions']) or 'position unknown'}): "
+                          + "; ".join(r["reasons"]))
+        right_col.button("Draft", key=f"mock_pick_{number}_{p['id']}", on_click=_draft_player,
+                         args=(st, draft, p["id"], number))
+    free = dr.addable(draft, ME)
+    if free:
+        choose_anyone(st, free, "mock", lambda pid: _draft_player(st, draft, pid, number))
+        queue = edit_queue(st, free, draft["queues"][ME], "mock")
+        if queue != draft["queues"][ME]:
+            dr.set_queue(draft, ME, queue)
+            st.rerun()
+    _boards(st, draft)
+
+
+def _boards(st: Any, draft: dict) -> None:
+    names, teams = {p["id"]: p for p in draft["pool"]}, {t["id"]: t["name"] for t in draft["teams"]}
+    a, b = st.columns(2)
+    with a:
+        st.markdown("#### Your roster")
+        mine = dr.roster(draft, ME)
+        st.dataframe([_table_row(p) for p in mine], hide_index=True, width="stretch") if mine else st.caption("No picks yet.")
+    with b:
+        st.markdown("#### Latest picks")
+        st.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": names[p["player_id"]]["name"]}
+                      for p in reversed(draft["picks"][-15:])], hide_index=True, width="stretch")
+
+
+def _finish(st: Any, draft: dict) -> None:
+    settings = Settings.from_state(draft["settings"])
+    if not draft.get("saved"):
+        entry = compact(draft, datetime.now(timezone.utc).isoformat(timespec="minutes"))
+        st.session_state[SAVED] = [entry, *(st.session_state.get(SAVED) or [])][:MAX_SAVED]
+        draft["saved"] = True
+    table = sorted(({"id": t["id"], "Team": t["name"], "Lineup value": lineup_value(dr.roster(draft, t["id"]), settings)}
+                    for t in draft["teams"]), key=lambda r: -r["Lineup value"])
+    place = next(i for i, r in enumerate(table, 1) if r["id"] == ME)
+    st.success(f"Draft complete and saved. Your starting lineup ranks {place} of {len(table)} by this season's stats.")
+    if settings.scoring == CATEGORIES:
+        profile = team_profile(dr.roster(draft, ME), settings.categories)
+        order = sorted(profile, key=profile.get, reverse=True)
+        st.markdown(f"Strongest: {', '.join(map(_label, order[:3]))}. Thinnest: {', '.join(map(_label, order[-3:]))}.")
+    st.dataframe([{k: v for k, v in r.items() if k != "id"} for r in table], hide_index=True, width="stretch")
+    if st.button("Start another draft", type="primary", key="mock_again"):
+        del st.session_state[DRAFT]
+        st.rerun()
+    _boards(st, draft)
+
+
+def _saved(st: Any) -> None:
+    saved = st.session_state.get(SAVED) or []
+    if not saved:
+        st.caption("Finished mock drafts are saved here.")
+        return
+    i = st.selectbox("Saved draft", range(len(saved)), key="mock_saved_pick",
+                     format_func=lambda i: f"{saved[i]['saved_at'][:10]}, {len(saved[i]['teams'])} teams, "
+                                           f"{SCORING.get(saved[i]['scoring'], saved[i]['scoring'])}")
+    teams = {t["id"]: t["name"] for t in saved[i]["teams"]}
+    st.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": p["name"]} for p in saved[i]["picks"]],
+                 hide_index=True, width="stretch")
+    if st.button("Delete this draft", key="mock_saved_delete"):
+        st.session_state[SAVED] = saved[:i] + saved[i + 1:]
+        st.rerun()
+
+
+def _trade(st: Any) -> None:
+    draft = st.session_state.get(DRAFT)
+    if not draft or draft["status"] != dr.COMPLETE:
+        st.caption("Finish a mock draft to try trades between its teams.")
+        return
+    settings = Settings.from_state(draft["settings"])
+    others = [t for t in draft["teams"] if t["id"] != ME]
+    pick = st.selectbox("Trade with", others, format_func=lambda t: t["name"], key="trade_team")
+    mine, theirs = dr.roster(draft, ME), dr.roster(draft, pick["id"])
+    a, b = st.columns(2)
+    give = a.multiselect("You give", [p["id"] for p in mine], key="trade_give",
+                         format_func={p["id"]: p["name"] for p in mine}.get)
+    get = b.multiselect("You get", [p["id"] for p in theirs], key=f"trade_get_{pick['id']}",
+                        format_func={p["id"]: p["name"] for p in theirs}.get)
+    if not give or not get:
+        return
+    r = evaluate(mine, theirs, give, get, settings)
+    st.subheader(r["verdict"])
+    x, y = st.columns(2)
+    x.metric("Your best lineup", f"{r['my_change']:+.1f}")
+    y.metric("Their best lineup", f"{r['their_change']:+.1f}")
+    if r["categories"]:
+        st.dataframe([{"Category": _label(c), "Change in your average": v} for c, v in r["categories"].items()],
+                     hide_index=True, width="stretch")
+
+
+def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
+    """The AMI tab: about one of your leagues, your mock draft, or players in general."""
+    from companion.ui import ai_block
+    from fantasy import league_ui
+    from fantasy.store import leagues_for
+
+    contexts: dict[str, ami.Context] = {}
+    try:
+        screen = league_ui.Screen(st, source, backend.store(), backend.visitor(st), totals)
+        for g in leagues_for(screen.store, screen.visitor.id):
+            contexts[g["name"]] = league_ui.ami_context(screen, g)
+    except Exception:  # leagues closed or unreachable: the assistant still works without them
+        pass
+    draft = st.session_state.get(DRAFT)
+    if draft:
+        others = {t["name"]: dr.roster(draft, t["id"]) for t in draft["teams"] if t["id"] != ME}
+        contexts["Mock draft"] = ami.Context(Settings.from_state(draft["settings"]), draft["pool"],
+                                             dr.roster(draft, ME), others, draft, ME)
+    contexts["All players"] = ami.Context(Settings(), build_pool(totals, Settings()))
+    where = st.selectbox("About", list(contexts), key="ami_where")
+    with st.form("ami_form"):
+        question = st.text_input("Ask AMI", placeholder=ami.EXAMPLES[0], max_chars=300)
+        sent = st.form_submit_button("Ask")
+    if sent and question.strip():
+        st.session_state["ami_said"] = (question, ami.answer(question, contexts[where]))
+    if said := st.session_state.get("ami_said"):
+        st.markdown(f"**{league_ui.plain(said[0])}**")
+        for text in said[1]:
+            st.markdown(f"- {text}")
+        ai_block(st, "Answer this fantasy basketball question for the manager.", said[1], "ai_ami")
+    st.caption("AMI works from this season's statistics and your rosters. It does not know about injuries.")
+
+
+def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
+    st.title("Fantasy Basketball")
+    source = provider or default_provider()
+    recorded_banner(st, source)
+    if not source.offers("player_totals"):
+        st.info("Fantasy needs player statistics, and the current data source does not include them.")
+        return
+    totals = source.player_totals(season_for(eastern_today(source.now())))
+    if not totals.ok:
+        st.error("We could not load this season's player stats, and there is no saved copy yet. Try again in a minute.")
+        return
+    if totals.stale:
+        st.warning("The NBA feed is not answering, so these are the last player stats we saved.")
+    draft_tab, league_tab, ami_tab, ranks_tab, trade_tab, saved_tab = st.tabs(
+        ["Draft simulator", "Leagues", "Ask AMI", "Player rankings", "Trade analyzer", "Saved drafts"])
+    with draft_tab:
+        current = st.session_state.get(DRAFT)
+        _live(st, current) if current else _setup(st, totals.data)
+    with ranks_tab:
+        scoring = st.radio("Scoring", list(SCORING), format_func=SCORING.get, horizontal=True, key="rank_scoring")
+        st.dataframe([_table_row(p) for p in build_pool(totals.data, Settings(scoring=scoring))[:200]],
+                     hide_index=True, width="stretch")
+        st.caption("Per-game averages so far this season, for players with at least five games. "
+                   "The NBA lists only guard, forward and center, so guards count at both guard spots and forwards at both forward spots.")
+    with trade_tab:
+        _trade(st)
+    with saved_tab:
+        _saved(st)
+    with league_tab:
+        from fantasy.league_ui import render_leagues
+
+        render_leagues(st, source, totals.data)
+    with ami_tab:
+        _ask(st, source, totals.data)
