@@ -11,7 +11,7 @@ redesign work after `e431634` (Dev runs `e431634`).
 |---|---|---|
 | | Before the redesign | Now | What is left |
 |---|---|---|---|
-| **Fantasy Basketball: what it does** | 75% | **About 79%** of Baseball's fantasy capabilities, and ahead in several areas | Saved named strategies, trade ideas, draft "what if" editing, private messages, notifications |
+| **Fantasy Basketball: what it does** | 75% | **About 80%** of Baseball's fantasy capabilities, and ahead in several areas | Saved named strategies, draft "what if" editing, private messages, notifications |
 | **Fantasy Basketball: how it looks** | 25% | **About 80%**: Baseball's component set is in place; 11 of the 13 priority pages are fully redesigned, 2 partly | Phone section buttons; Saved drafts and the commissioner screens are still mostly plain |
 | **NBA Playoff Companion** | 80% | **About 87%**: redesigned around your team, with what each game means for it | Hosted data during the playoffs, AI writing (off until a key is approved), series history, the in-game series and title line during the playoffs |
 
@@ -131,14 +131,14 @@ missing.
 | Legality check | Refuses a trade that leaves a roster unable to fill its slots (Baseball only warns) | ✅ |
 | Propose, accept, decline, counter, cancel, expire | Propose, accept, decline, counter, cancel; offers expire after three days | ✅ |
 | Choice of deadline (none, 24 h, 48 h, 7 days) | A fixed three days | 🟡 |
-| Trade ideas generator ("trade with X: why, what you gain, risk") | — | ⬜ |
+| Trade ideas generator ("trade with X: why, what you gain, risk") | One-for-one ideas with each team: what you gain, what it does for them, why, and whether they would likely accept; one click to propose. In a practice season, "would accept" is exactly the computer teams' rule | ✅ |
 | Two-sided verdict card design and detailed calculation | Verdict card and a two-sided trade card with each side's change, also on offers you receive | ✅ |
 | Trade history and alerts | In league news; no alert | 🟡 |
 | ➕ Commissioner review with a veto window | Baseball has no veto | ➕ |
 | ➕ Computer teams answer trade offers on their merits | Practice season | ➕ |
 | ➕ Computer teams offer you trades | At most one a week, only when it clearly helps them and costs you little | ➕ |
 
-**Parity: about 70%** (was 65%).
+**Parity: about 85%** (was 65%).
 
 ## 8. Free agents and waivers
 
@@ -249,14 +249,13 @@ In order of value to the two core experiences:
 1. ~~Design system~~: done in this round (page heads, answer cards, tiles, ranked lists, position pills, coach and
    lineup cards, team banners and scoreboards).
 2. **Draft strategy page.** Saved named strategies with notes, fixed or adaptive queues and recommended targets.
-3. **Trade ideas.** Suggested trades with each league team: why, what you gain, what you give up, the risk. Add a
-   choice of offer deadline and trade alerts.
+3. ~~Trade ideas~~: done. Still to add: a choice of offer deadline and trade alerts.
 4. **Remaining plain screens.** Saved drafts, league creation and settings, commissioner tools.
 5. **Draft room details.** Private messages, reset timer, save for later and export.
 6. **Mock draft extras.** "What if" board editing, best and worst picks in the lab, exports.
 7. **Commissioner.** Acting for an unclaimed team in season, and the rule-change workflow.
 
-Items 2 and 3 would bring functional parity to about 85%.
+Item 2, with the deadline choice and alerts, would bring functional parity to about 85%.
 
 ## What needs outside decisions (not code)
 

@@ -302,7 +302,6 @@ def _room(s: Screen, g: dict) -> None:
             s.do(g["id"], lambda d: lg.cancel_drafting(d, s.visitor.id))
             st.rerun()
         return
-    look.styles(st)
     look.section(st, "draft", "📡", f"{g['name']} draft", "Live draft room: every manager sees each pick as it happens.")
     if draft["status"] == dr.COMPLETE:
         _maybe_finish(s, g)
@@ -568,7 +567,6 @@ def _matchup(s: Screen, g: dict) -> None:
         st.caption("This week's player statistics are not available yet.")
         return
     m = season.score_pair(g, week, a, b, rows)
-    look.styles(st)
     lead = "left" if m["a_score"] > m["b_score"] else "right" if m["b_score"] > m["a_score"] else None
     look.scoreboard(st, g["teams"][a]["name"], f"{m['a_score']:g}", g["teams"][b]["name"], f"{m['b_score']:g}",
                     f"Week {week}" + (" · categories" if m["categories"] else " · points"), lead)
@@ -601,7 +599,6 @@ def _my_team(s: Screen, g: dict) -> None:
     settings = Settings.from_state(g["settings"])
     suggested = weekly.best_lineup([players[p] for p in roster if p in players], season.starter_slots(settings),
                                    games, settings) if games else []
-    look.styles(st)
     starter_slots = season.starter_slots(settings)
     seated = assign([players[p] for p in now_starting if p in players], starter_slots)
 
@@ -666,7 +663,6 @@ def _free_agents(s: Screen, g: dict) -> None:
     settings = Settings.from_state(g["settings"])
     moves = suggest_moves([players[p] for p in g["rosters"][team] if p in players],
                           [players[p] for p in free if p not in held and p in players], settings)
-    look.styles(st)
     look.section(st, "league", "🔄", "Free agents and waivers", "Who to pick up for your team, and why.")
     if moves:
         top = moves[0]
@@ -787,6 +783,9 @@ def _trades(s: Screen, g: dict) -> None:
                          "Trade accepted." if yes else "Offer declined.")
                     st.rerun()
     others = [t for t in g["teams"] if t != team]
+    if g["status"] in (lg.ACTIVE, lg.PLAYOFFS):
+        _trade_ideas(s, g, team, players, settings, others)
+    look.section(st, "players", "⚖️", "Build a trade", "Choose a team and players; both lineups are checked.")
     other = st.selectbox("Trade with", others, format_func=lambda t: g["teams"][t]["name"], key="tr_team")
     a, b = st.columns(2)
     give = a.multiselect("You give", g["rosters"][team], format_func=lambda p: _name(players, p),
@@ -804,6 +803,41 @@ def _trades(s: Screen, g: dict) -> None:
         if received and st.button("Send as a counter to their offer", key="tr_counter", disabled=not r["legal"]):
             s.do(g["id"], lambda d: lg.counter_trade(d, s.visitor.id, received["id"], give, get, s.now()),
                  "Counter-offer sent. Their offer is closed.")
+            st.rerun()
+
+
+def _trade_ideas(s: Screen, g: dict, team: str, players: dict, settings: Settings, others: list[str]) -> None:
+    """Baseball's trade ideas, with a button to send each one."""
+    from fantasy.trades import trade_ideas
+
+    st = s.st
+    key = f"trade_ideas_{g['id']}_{team}"
+    cached = st.session_state.get(key)
+    if cached and cached[0] == g["revision"]:  # worked out again only when the league changes
+        ideas = cached[1]
+    else:
+        roster = {t: [players[p] for p in g["rosters"][t] if p in players] for t in [team, *others]}
+        ideas = trade_ideas(roster[team], {t: roster[t] for t in others}, settings, limit=3)
+        st.session_state[key] = (g["revision"], ideas)
+    look.section(st, "players", "💡", "Trade ideas", "One-for-one trades that make your best lineup stronger.")
+    if not ideas:
+        st.caption("No one-for-one trade clearly improves your lineup right now.")
+        return
+    computers = lg.computer_teams(g)
+    for i, idea in enumerate(ideas):
+        name = g["teams"][idea["team"]]["name"]
+        look.trade_sides(st, [("You give", "draft", [idea["give"]["name"]], f"You {idea['my_gain']:+.1f}", "good"),
+                              (f"{name} gives", "players", [idea["get"]["name"]],
+                               f"Them {idea['their_gain']:+.1f}", "good" if idea["their_gain"] > 0 else "info")])
+        likely = ("They would likely accept: it helps them too." if idea["fair"] else
+                  "They may say no: it does not clearly help them.")
+        if idea["team"] in computers:
+            likely = ("The computer team would accept: it clearly helps them too." if idea["fair"] else
+                      "The computer team would decline: it does not clearly help them.")
+        st.caption(f"{idea['why']} {likely}")
+        if st.button("Propose this trade", key=f"tr_idea_{i}_{g['revision']}"):
+            s.do(g["id"], lambda d, x=idea: lg.propose_trade(d, s.visitor.id, x["team"], [x["give"]["id"]],
+                                                             [x["get"]["id"]], s.now()), "Offer sent.")
             st.rerun()
 
 
@@ -827,7 +861,6 @@ def _summary(s: Screen, g: dict) -> None:
              else f"Week {week} of {len(g['schedule'])}")
     played = me["W"] + me["L"] + me["T"]
     cut = g["settings"]["playoff_teams"]
-    look.styles(st)
     if g["status"] == lg.COMPLETE:
         won = g["champion"] == team
         line, tone = ("You won the league." if won else f"You finished {_ordinal(me['rank'])} of {len(table)}."), \
@@ -897,7 +930,6 @@ def _scoreboard(s: Screen, g: dict) -> None:
 
 
 def _table(s: Screen, g: dict) -> None:
-    look.styles(s.st)
     team, cut = g["members"][s.visitor.id]["team"], g["settings"]["playoff_teams"]
     race = lg.playoff_race(g)
     tags = {"clinched": " · clinched a playoff spot", "eliminated": " · eliminated"}

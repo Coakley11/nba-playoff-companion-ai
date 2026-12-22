@@ -144,7 +144,8 @@ def _vars(family: str) -> str:
 
 
 def styles(st: Any) -> None:
-    """The shared styles, once per page run."""
+    """The shared styles. Call once per page, from the page's top-level render only: every call adds the whole
+    stylesheet to the page again, and repeated copies slowed the draft room on phones."""
     st.markdown(CSS, unsafe_allow_html=True)
 
 

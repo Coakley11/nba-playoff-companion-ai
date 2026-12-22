@@ -289,7 +289,6 @@ def _live(st: Any, draft: dict, source: DataHub | None = None) -> None:
 
     from fantasy import look
 
-    look.styles(st)
     a, b, c = st.columns([3, 1, 1])
     with a:
         if draft["status"] == dr.LIVE:
@@ -544,6 +543,19 @@ def _trade(st: Any) -> None:
         return
     settings = Settings.from_state(draft["settings"])
     others = [t for t in draft["teams"] if t["id"] != ME]
+    from fantasy.trades import trade_ideas
+
+    ideas = trade_ideas(dr.roster(draft, ME), {t["id"]: dr.roster(draft, t["id"]) for t in others}, settings, limit=3)
+    if ideas:
+        names = {t["id"]: t["name"] for t in others}
+        with st.expander(f"💡 Trade ideas ({len(ideas)})", expanded=False):
+            for idea in ideas:
+                look.trade_sides(st, [("You give", "draft", [idea["give"]["name"]], f"You {idea['my_gain']:+.1f}",
+                                       "good"),
+                                      (f"{names[idea['team']]} gives", "players", [idea["get"]["name"]],
+                                       f"Them {idea['their_gain']:+.1f}",
+                                       "good" if idea["their_gain"] > 0 else "info")])
+                st.caption(idea["why"] + (" It helps them too." if idea["fair"] else ""))
     pick = st.selectbox("Trade with", others, format_func=lambda t: t["name"], key="trade_team")
     mine, theirs = dr.roster(draft, ME), dr.roster(draft, pick["id"])
     a, b = st.columns(2)
