@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from companion.ui import recorded_banner
-from fantasy import ami, backend
+from fantasy import ami, backend, player_cards
 from fantasy import draft as dr
 from fantasy.rules import CATEGORIES, DEFAULT_SLOTS, POINTS, Settings
 from fantasy.strategy import STRATEGIES, choices
@@ -135,8 +135,7 @@ def _live(st: Any, draft: dict) -> None:
     for r in dr.recommend(draft, ME):
         p = r["player"]
         left_col, right_col = st.columns([5, 1])
-        left_col.markdown(f"**{p['name']}** ({p['team']}, {'/'.join(p['positions']) or 'position unknown'}): "
-                          + "; ".join(r["reasons"]))
+        left_col.markdown(player_cards.STYLE + player_cards.card_html(p, "; ".join(r["reasons"])), unsafe_allow_html=True)
         right_col.button("Draft", key=f"mock_pick_{number}_{p['id']}", on_click=_draft_player,
                          args=(st, draft, p["id"], number))
     free = dr.addable(draft, ME)

@@ -8,7 +8,7 @@ from typing import Any
 
 from streamlit.errors import StreamlitAPIException
 
-from fantasy import ami, backend, rooms, season, weekly
+from fantasy import ami, backend, player_cards, rooms, season, weekly
 from fantasy import draft as dr
 from fantasy import league as lg
 from fantasy.rules import CATEGORIES, POINTS, Settings
@@ -326,8 +326,7 @@ def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
     for r in dr.recommend(draft, team):
         p = r["player"]
         x, y = st.columns([5, 1])
-        x.markdown(f"**{p['name']}** ({p['team']}, {'/'.join(p['positions']) or 'position unknown'}): "
-                   + "; ".join(r["reasons"]))
+        x.markdown(player_cards.STYLE + player_cards.card_html(p, "; ".join(r["reasons"])), unsafe_allow_html=True)
         y.button("Draft", key=f"room_pick_{number}_{p['id']}", on_click=take, args=(p["id"],), disabled=not my_turn)
     free = dr.addable(draft, team)
     if not free:
