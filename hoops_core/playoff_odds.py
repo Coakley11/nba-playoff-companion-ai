@@ -72,10 +72,11 @@ def _series(rng: np.random.Generator, strength: np.ndarray, wins: np.ndarray, ro
     return np.where(_beats(rng, strength, rows, a, b, 7), a, b)
 
 
-def simulate(games: list[dict], *, sims: int = SIMULATIONS, seed: int = 2027) -> dict[str, dict]:
+def simulate(games: list[dict], *, sims: int = SIMULATIONS, seed: int = 2027, play_in: bool = True) -> dict[str, dict]:
     """Chances for every team: ``top6``, ``playoffs`` (top 6 or through the play-in), ``seed1`` and ``title``.
 
     ``games`` is the whole season schedule. Returns {} when no regular-season games are left to play.
+    ``play_in``: False for seasons before 2020-21, when the top eight went straight to the playoffs.
     """
     rating, played, wins_now = _ratings(games)
     left = [g for g in games if g["type"] == "regular" and g["status"] != "final" and not g.get("postponed")
@@ -111,10 +112,13 @@ def simulate(games: list[dict], *, sims: int = SIMULATIONS, seed: int = 2027) ->
             made[rows, s[k]] = True
         seed1[rows, s[0]] = True
         # Play-in: 7 hosts 8 for the 7th seed; 9 hosts 10; the 7-8 loser hosts that winner for the 8th seed.
-        w78 = _beats(rng, strength, rows, s[6], s[7], 1)
-        seven, loser78 = np.where(w78, s[6], s[7]), np.where(w78, s[7], s[6])
-        w910 = np.where(_beats(rng, strength, rows, s[8], s[9], 1), s[8], s[9])
-        eight = np.where(_beats(rng, strength, rows, loser78, w910, 1), loser78, w910)
+        if play_in:
+            w78 = _beats(rng, strength, rows, s[6], s[7], 1)
+            seven, loser78 = np.where(w78, s[6], s[7]), np.where(w78, s[7], s[6])
+            w910 = np.where(_beats(rng, strength, rows, s[8], s[9], 1), s[8], s[9])
+            eight = np.where(_beats(rng, strength, rows, loser78, w910, 1), loser78, w910)
+        else:
+            seven, eight = s[6], s[7]
         made[rows, seven] = True
         made[rows, eight] = True
         seeds = [s[0], s[1], s[2], s[3], s[4], s[5], seven, eight]
