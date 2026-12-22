@@ -173,3 +173,22 @@ def test_friends_draft_and_play_a_season_together(monkeypatch, tmp_path, where):
     ask.input("what are my weak categories?")
     press(cat, "Ask")
     assert "Thinnest" in said(cat)
+
+
+def test_practice_mode_when_the_data_source_has_no_player_statistics(monkeypatch):
+    """The free data plan has no player stats: with practice mode on, the tools work with invented players."""
+    from hoops_core.provider import DataHub
+
+    monkeypatch.setattr(pv, "_default", DataHub(provider().games, None))
+    code = "import streamlit as st\nfrom fantasy.ui import render_fantasy_home\nrender_fantasy_home(st)"
+    off = AppTest.from_string(code, default_timeout=30)
+    monkeypatch.delenv("HOOPS_FANTASY_PRACTICE", raising=False)
+    off.run()
+    assert "does not include them" in str([x.value for x in off.info]) and not off.tabs
+    monkeypatch.setenv("HOOPS_FANTASY_PRACTICE", "on")
+    on = AppTest.from_string(code, default_timeout=60)
+    on.run()
+    assert not on.exception and "every player here is invented" in str([x.value for x in on.info])
+    on.button(key="mock_start").click().run()
+    click_a_pick(on)
+    assert on.session_state["fantasy_mock_draft"]["picks"][0]["player_id"].startswith("practice-")
