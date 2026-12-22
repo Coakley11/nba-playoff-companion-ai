@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from typing import Any
 
-from companion import briefing, facts, game_story, legacy
+from companion import briefing, facts, game_story, legacy, team_report
 from companion.profile import MAX_PLAYERS, SESSION_KEY, CompanionProfile, from_state
 from hoops_core import ai, teams
 from hoops_core import playoff_odds
@@ -250,7 +250,14 @@ def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) ->
         st.markdown("#### What wins games for them this season")
         for key in brief.keys:
             st.markdown(f"- {key}")
-    told = [brief.headline, *(line.text for line in brief.lines), *(f"This season: {k}" for k in brief.keys)]
+    profile_lines = team_report.lines(team_report.profile(games, team), teams.nickname(team)) if schedule.ok else []
+    if profile_lines:
+        with st.expander("Season profile", expanded=False):
+            for text in profile_lines:
+                st.markdown(f"- {text}")
+            st.caption("Counted from this season's finished games.")
+    told = [brief.headline, *(line.text for line in brief.lines), *(f"This season: {k}" for k in brief.keys),
+            *(f"This season: {x}" for x in profile_lines)]
     chances = playoff_chances(schedule).get(team) if brief.mode not in ("offseason", "live") else None
     if chances:
         told.append(f"{wp.LABEL}: {playoff_odds.percent(chances['playoffs'])} chance the {teams.nickname(team)} make "
