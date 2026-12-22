@@ -13,7 +13,8 @@ from hoops_core import playoff_odds
 from hoops_core import win_probability as wp
 from hoops_core.navigation import LEGACY, LIVE, STANDINGS, TODAY
 from hoops_core.provider import DataHub, default_provider
-from hoops_core.season import eastern_today, season_for
+from hoops_core.config import setting
+from hoops_core.season import eastern_today, season_for, season_phase
 from hoops_core.sourced import Sourced
 
 LIVE_REFRESH_SECONDS = 25
@@ -332,9 +333,39 @@ def _render_legacy_watch(st: Any, source: DataHub, team: str) -> None:
             st.markdown(f"- {c['text']}")
 
 
+POSTSEASON = ("play_in", "playoffs")
+
+
+def companion_open(source: DataHub) -> tuple[bool, dict | None]:
+    """(open, first postseason game if known). ``[basketball] live_season``: "all" (default, for development and
+    testing with regular-season games) or "playoffs" (the customer product: only the play-in and playoffs)."""
+    if setting("live_season", "all").lower() != "playoffs":
+        return True, None
+    d = _load(source)
+    games = d["schedule"].data or []
+    if season_phase(d["day"], games) in POSTSEASON:
+        return True, None
+    ahead = sorted((g for g in games if g["type"] in POSTSEASON and g["status"] == "scheduled" and g.get("tip_utc")),
+                   key=lambda g: g["tip_utc"])
+    return False, ahead[0] if ahead else None
+
+
+def render_closed(st: Any, first: dict | None) -> None:
+    st.subheader("The NBA Playoff Companion opens when the playoffs begin")
+    st.markdown("Pick your team and follow it through every playoff game: live scores and clock, a game feed, "
+                "momentum, win and comeback chances, series tracking and a companion you can ask about the game.")
+    if first:
+        st.markdown(f"First postseason game: {briefing.tip_text(first)}.")
+    st.markdown("During the regular season, **Fantasy Basketball** is open, and the **2026 playoffs archive** is here to explore.")
+
+
 def render_team_today(st: Any, source: DataHub) -> None:
     st.title(TODAY)
     recorded_banner(st, source)
+    is_open, first = companion_open(source)
+    if not is_open:
+        render_closed(st, first)
+        return
     profile = load_profile(st)
     _pick_team(st, profile)
 
@@ -446,6 +477,10 @@ def _ask_companion(st: Any, game_id: str, ctx: live_chat.Context) -> None:
 def render_live_center(st: Any, source: DataHub) -> None:
     st.title(LIVE)
     recorded_banner(st, source)
+    is_open, first = companion_open(source)
+    if not is_open:
+        render_closed(st, first)
+        return
     team = load_profile(st).team
 
     @st.fragment(run_every=LIVE_REFRESH_SECONDS)
