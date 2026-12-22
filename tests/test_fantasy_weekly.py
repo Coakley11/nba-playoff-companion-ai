@@ -73,3 +73,14 @@ def test_suggested_moves_help_the_lineup_and_keep_it_legal():
     assert moves[0]["add"]["id"] == "big" and moves[0]["drop"]["id"] in ("c", "bench") and moves[0]["gain"] == 15
     assert all(m["add"]["id"] != "tiny" for m in moves)  # never a move that does not help
     assert len({m["drop"]["id"] for m in moves}) == len(moves)
+
+
+def test_player_comparison_marks_who_is_ahead():
+    from fantasy.ui import compare_rows
+
+    base = {"PTS": 20, "REB": 5, "AST": 5, "STL": 1, "BLK": 1, "FG3M": 2, "TOV": 3, "FGM": 8, "FGA": 16, "FTM": 4, "FTA": 5}
+    a = {"name": "A", "stats": dict(base), "GP": 20, "value": 5.0}
+    b = {"name": "B", "stats": {**base, "PTS": 25, "TOV": 1, "FTA": 0, "FTM": 0}, "GP": 18, "value": 6.0}
+    rows = {r["Per game"]: r for r in compare_rows(a, b)}
+    assert rows["Points"]["Ahead"] == "B" and rows["Turnovers"]["Ahead"] == "B" and rows["Rebounds"]["Ahead"] == ""
+    assert rows["Free throw %"]["B"] == "-" and rows["Free throw %"]["Ahead"] == "" and rows["Games played"]["Ahead"] == "A"

@@ -36,6 +36,45 @@ def _table_row(p: dict) -> dict:
             "3PM": round(s["FG3M"], 1), "TOV": round(s["TOV"], 1), "GP": p["GP"]}
 
 
+def compare_rows(a: dict, b: dict) -> list[dict]:
+    """Two players side by side, per game, with who is ahead on each line (fewer turnovers is better)."""
+    rows = []
+    for key, label in (("PTS", "Points"), ("REB", "Rebounds"), ("AST", "Assists"), ("STL", "Steals"),
+                       ("BLK", "Blocks"), ("FG3M", "Threes"), ("TOV", "Turnovers")):
+        x, y = round(a["stats"][key], 1), round(b["stats"][key], 1)
+        ahead = "" if x == y else (a["name"] if (x > y) != (key == "TOV") else b["name"])
+        rows.append({"Per game": label, a["name"]: x, b["name"]: y, "Ahead": ahead})
+    for key, made, label in (("FG", "FGM", "Field goal %"), ("FT", "FTM", "Free throw %")):
+        att = key + "A"
+        x = a["stats"][made] / a["stats"][att] if a["stats"].get(att) else None
+        y = b["stats"][made] / b["stats"][att] if b["stats"].get(att) else None
+        ahead = "" if x is None or y is None or round(x, 3) == round(y, 3) else (a["name"] if x > y else b["name"])
+        rows.append({"Per game": label, a["name"]: f"{x:.1%}" if x is not None else "-",
+                     b["name"]: f"{y:.1%}" if y is not None else "-", "Ahead": ahead})
+    rows.append({"Per game": "Games played", a["name"]: a["GP"], b["name"]: b["GP"],
+                 "Ahead": "" if a["GP"] == b["GP"] else (a["name"] if a["GP"] > b["GP"] else b["name"])})
+    rows.append({"Per game": "Value", a["name"]: round(a["value"], 1), b["name"]: round(b["value"], 1),
+                 "Ahead": a["name"] if a["value"] > b["value"] else b["name"]})
+    return rows
+
+
+def _compare(st: Any, ranked: list[dict]) -> None:
+    if len(ranked) < 2:
+        return
+    st.markdown("#### Compare two players")
+    by_id = {p["id"]: p for p in ranked}
+    ids = list(by_id)
+    x, y = st.columns(2)
+    a = x.selectbox("First player", ids, index=0, key="cmp_a", format_func=lambda i: by_id[i]["name"])
+    b = y.selectbox("Second player", ids, index=1, key="cmp_b", format_func=lambda i: by_id[i]["name"])
+    if a == b:
+        st.caption("Choose two different players.")
+        return
+    for pid in (a, b):
+        st.markdown(player_cards.STYLE + player_cards.card_html(by_id[pid]), unsafe_allow_html=True)
+    st.dataframe(compare_rows(by_id[a], by_id[b]), hide_index=True, width="stretch")
+
+
 def compact(draft: dict, saved_at: str) -> dict:
     """What a finished draft needs to be shown again, without the whole player pool."""
     from fantasy.practice_mode import is_practice
@@ -379,8 +418,9 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
         _live(st, current) if current else _setup(st, totals.data)
     with ranks_tab:
         scoring = st.radio("Scoring", list(SCORING), format_func=SCORING.get, horizontal=True, key="rank_scoring")
-        st.dataframe([_table_row(p) for p in build_pool(totals.data, Settings(scoring=scoring))[:200]],
-                     hide_index=True, width="stretch")
+        ranked = build_pool(totals.data, Settings(scoring=scoring))
+        st.dataframe([_table_row(p) for p in ranked[:200]], hide_index=True, width="stretch")
+        _compare(st, ranked[:300])
         st.caption("Per-game averages so far this season, for players with at least five games. "
                    "The NBA lists only guard, forward and center, so guards count at both guard spots and forwards at both forward spots.")
     with trade_tab:
