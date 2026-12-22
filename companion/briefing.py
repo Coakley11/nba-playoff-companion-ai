@@ -145,12 +145,13 @@ def _momentum_line(out: Briefing, team: str, home: bool, opp: str, events: list[
         out.add(f"Momentum: the {opp} have won the last {span} of play {theirs}-{ours}. A stop matters here.")
 
 
-def _comeback_lines(out: Briefing, team: str, opp: str, us: dict, them: dict, game: dict, chance: float) -> None:
+def _comeback_lines(out: Briefing, team: str, opp: str, us: dict, them: dict, game: dict, chance: float,
+                    counted: tuple[dict, str] | None = None) -> None:
     """For a team that is behind: how often this is overcome, said plainly."""
     done = min(3, game["period"] if game["clock_seconds"] == 0 and game["period"] <= 3 else game["period"] - 1)
     if done >= 1 and len(us["periods"]) >= done and len(them["periods"]) >= done:
         deficit = sum(them["periods"][:done]) - sum(us["periods"][:done])
-        if deficit > 0 and (text := comebacks.sentence(done, deficit)):
+        if deficit > 0 and (text := comebacks.sentence(done, deficit, counted)):
             out.add(text)
     nick = nickname(team)
     if chance >= 0.35:
@@ -161,7 +162,8 @@ def _comeback_lines(out: Briefing, team: str, opp: str, us: dict, them: dict, ga
         out.add(f"Honestly, a {nick} win from here would be a rare comeback.", ESTIMATE)
 
 
-def live_lines(out: Briefing, team: str, game: dict, expected: float, events: list[dict] | None = None) -> None:
+def live_lines(out: Briefing, team: str, game: dict, expected: float, events: list[dict] | None = None,
+               counted: tuple[dict, str] | None = None) -> None:
     us, them, home = facts.side_of(game, team)
     nick, opp = nickname(team), nickname(them["tricode"])
     lead = us["score"] - them["score"]
@@ -175,7 +177,7 @@ def live_lines(out: Briefing, team: str, game: dict, expected: float, events: li
         _estimate_line(out, team, chance, home, f", {state} with {_minutes(left)} left")
         _momentum_line(out, team, home, opp, events or [])
         if lead < 0:
-            _comeback_lines(out, team, opp, us, them, game, chance if home else 1 - chance)
+            _comeback_lines(out, team, opp, us, them, game, chance if home else 1 - chance, counted)
         if lead < 0 and left >= 60:
             out.add(f"What it takes: outscore the {opp} by {1 - lead} the rest of the way, about "
                     f"{(1 - lead) / (left / 60):.1f} points a minute better.")
@@ -255,7 +257,8 @@ def build(team: str, schedule: list[dict], standings: list[dict], now: datetime,
         counted = game["type"] in facts.COUNTED
         estimate = facts.pregame_estimate(schedule, game) if counted else None
         if mode == "live":
-            live_lines(out, team, game, estimate["expected_margin"] if estimate else 0.0, events)
+            live_lines(out, team, game, estimate["expected_margin"] if estimate else 0.0, events,
+                       comebacks.count(schedule))
         elif mode == "postgame":
             margin = us["score"] - them["score"]
             out.headline = f"{nick} {'win' if margin > 0 else 'fall'}, {us['score']}-{them['score']} {where} the {opp}"

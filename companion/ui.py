@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import timedelta
 from typing import Any
 
 from companion import briefing, facts, game_story, legacy
 from companion.profile import MAX_PLAYERS, SESSION_KEY, CompanionProfile, from_state
 from hoops_core import ai, teams
+from hoops_core import playoff_odds
 from hoops_core import win_probability as wp
 from hoops_core.navigation import LEGACY, LIVE, STANDINGS, TODAY
 from hoops_core.provider import DataHub, default_provider
@@ -94,6 +96,27 @@ def ai_block(st: Any, task: str, lines: list[str], key: str, *, question: bool =
     if saved and saved[0] == lines:  # do not show writing about facts that have since changed
         st.markdown(saved[1])
         st.caption("Written by AI from the facts on this page.")
+
+
+_odds: dict[tuple, dict] = {}
+_odds_lock = threading.Lock()
+
+
+def playoff_chances(schedule: Sourced) -> dict:
+    """Simulated playoff chances for this copy of the schedule, worked out once and shared by every visitor."""
+    if not schedule.ok:
+        return {}
+    key = (schedule.fetched_at, len(schedule.data))
+    with _odds_lock:
+        if key not in _odds:
+            _odds.clear()
+            _odds[key] = playoff_odds.simulate(schedule.data)
+        return _odds[key]
+
+
+ODDS_NOTE = ("Playoff chances: our own estimate from 4,000 simulations of the rest of the season, the play-in and the "
+             "playoffs, using this season's scoring margins and home court. Tie-breaks are drawn at random. It does not "
+             "know about injuries or trades.")
 
 
 # --- one game -----------------------------------------------------------------------------------------------
@@ -228,12 +251,17 @@ def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) ->
         for key in brief.keys:
             st.markdown(f"- {key}")
     told = [brief.headline, *(line.text for line in brief.lines), *(f"This season: {k}" for k in brief.keys)]
+    chances = playoff_chances(schedule).get(team) if brief.mode not in ("offseason", "live") else None
+    if chances:
+        told.append(f"{wp.LABEL}: {playoff_odds.percent(chances['playoffs'])} chance the {teams.nickname(team)} make "
+                    f"the playoffs, {playoff_odds.percent(chances['top6'])} of finishing in the top six.")
+        st.markdown(f"- {told[-1]}")
     if brief.mode == "postgame" and brief.game:
         told += _render_game_detail(st, source, games, brief.game, team)
     if ai.available():
         told += _followed_lines(source, players)
     ai_block(st, f"Talk a {teams.TEAMS[team]['name']} fan through where things stand.", told, "ai_today", question=True)
-    if any(line.kind == briefing.ESTIMATE for line in brief.lines):
+    if chances or any(line.kind == briefing.ESTIMATE for line in brief.lines):
         st.caption(f"{wp.LABEL}: our own model, from this season's scoring margins, home court, score and clock. "
                    "It does not know about injuries and is not betting advice.")
     freshness(st, {"scores": board, "schedule": schedule, "standings": standings})
@@ -370,7 +398,9 @@ def render_standings(st: Any, source: DataHub) -> None:
     st.title(STANDINGS)
     recorded_banner(st, source)
     team = load_profile(st).team
-    table = _load(source)["standings"]
+    loaded = _load(source)
+    table = loaded["standings"]
+    chances = playoff_chances(loaded["schedule"])
     if not table.ok:
         _unavailable(st, table, "the standings")
         return
@@ -385,9 +415,14 @@ def render_standings(st: Any, source: DataHub) -> None:
         st.dataframe([{"": "★" if r["tricode"] == team else "", "Seed": r["rank"],
                        "Team": teams.TEAMS[r["tricode"]]["name"], "W": r["wins"], "L": r["losses"],
                        "GB": f"{r['games_back']:g}" if r["games_back"] else "", "Last 10": r["last10"],
-                       "Streak": r["streak"], "Margin": r["point_diff"]}
+                       "Streak": r["streak"], "Margin": r["point_diff"],
+                       **({"Playoffs": playoff_odds.percent(chances[r["tricode"]]["playoffs"]),
+                           "Top 6": playoff_odds.percent(chances[r["tricode"]]["top6"]),
+                           "Title": playoff_odds.percent(chances[r["tricode"]]["title"])} if chances else {})}
                       for r in table.data if r["conference"] == conference], hide_index=True, width="stretch", height=562)
     st.caption("Seeds 1 to 6 go straight to the playoffs. Seeds 7 to 10 go to the play-in.")
+    if chances:
+        st.caption(ODDS_NOTE)
     if table.data[0].get("estimated_order"):
         st.caption("Worked out from game results. Tied teams can be in a different order in the official table.")
     freshness(st, {"standings": table})
