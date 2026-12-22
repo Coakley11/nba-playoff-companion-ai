@@ -29,3 +29,15 @@ def test_grades_scale_with_league_size():
 def test_players_without_a_board_place_are_left_out():
     r = dv.review([{"number": 1, "team_id": "a", "player_id": "gone"}], {}, TEAMS)
     assert r == {"picks": [], "teams": {}}
+
+
+def test_the_board_has_a_row_per_round_and_a_column_per_team():
+    from fantasy.draft_review import board
+
+    teams = [{"id": "a", "name": "Ann"}, {"id": "b", "name": "Bob"}]
+    picks = [{"number": 1, "team_id": "a", "player_id": "x"}, {"number": 2, "team_id": "b", "player_id": "y"},
+             {"number": 3, "team_id": "b", "player_id": "z", "name": "Zed"}]
+    rows = board(teams, picks, {"x": "Xavier", "y": "Yusuf"})
+    assert rows == [{"Round": 1, "Ann": "Xavier", "Bob": "Yusuf"}, {"Round": 2, "Ann": "", "Bob": "Zed"}]
+    sold = board(teams, [{"number": 1, "team_id": "a", "player_id": "x", "price": 31}], {"x": "Xavier"})
+    assert sold[0]["Ann"] == "Xavier ($31)"

@@ -37,6 +37,7 @@ _PERSIST_KEYS = (
     "ULTRA_FAST_VALIDATION_MODE",
     "HOME_DASH_LIVE_UPDATES",
     "fantasy_saved_drafts",
+    "fantasy_practice_season",
     "manual_live_enabled",
     # Page sub-state
     "legacy_tracker_player",
@@ -201,7 +202,7 @@ def apply_nba_session_defaults(st: Any) -> None:
 
 _ACCOUNT_KEY = "_hoops_account"
 # Everything basketball keeps about a person in the session, besides _PERSIST_KEYS.
-_PERSONAL_KEYS = ("fantasy_mock_draft", "fantasy_saved_drafts", "fantasy_league_id", "fantasy_note", "ami_said", "ami_where", "live_center_game",
+_PERSONAL_KEYS = ("fantasy_mock_draft", "fantasy_saved_drafts", "fantasy_practice_season", "fantasy_league_view", "fantasy_league_id", "fantasy_note", "ami_said", "ami_where", "live_center_game",
                   "hoops_ai_used", "_suite_activity_sig")
 _PERSONAL_PREFIXES = ("companion_", "ai_", "climb_", "mock_", "room_", "lineup_", "fa_", "tr_", "trade_", "talk_")
 

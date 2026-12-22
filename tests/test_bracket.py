@@ -50,3 +50,29 @@ def test_rooting_names_the_next_opponent_and_why():
     after = bracket.rooting(upto(date(2026, 5, 19)), TABLE, "NYK")  # both East semifinals over
     assert any("Next opponent" in x and "Cavaliers" in x for x in after)
     assert bracket.rooting(SEASON, TABLE, "BOS") == []  # out in the first round
+
+
+def test_round_chances_add_up_and_settle_as_rounds_finish():
+    start = bracket.round_chances(upto(date(2026, 4, 20)), TABLE, sims=600)
+    assert len(start) == 16
+    for path in start.values():
+        assert path == sorted(path, reverse=True)  # you cannot reach a round without winning the one before
+    for rnd, total in enumerate((8, 4, 2, 1)):
+        assert abs(sum(p[rnd] for p in start.values()) - total) < 1e-9
+    assert bracket.title_chances(upto(date(2026, 4, 20)), TABLE, sims=600) == {
+        t: p[3] for t, p in start.items() if p[3] > 0}
+    finals = bracket.round_chances(upto(date(2026, 6, 3)), TABLE, sims=600)
+    assert finals["NYK"][:3] == [1.0, 1.0, 1.0] and finals["SAS"][:3] == [1.0, 1.0, 1.0]
+    assert finals["ATL"] == [0.0, 0.0, 0.0, 0.0]
+
+
+def test_bracket_rows_say_where_each_series_stands():
+    rows = bracket.bracket_rows(SEASON, TABLE)
+    final = next(r for r in rows if r["round"] == 4)
+    assert final["state"].startswith("Knicks won 4-") and final["chance"] is None
+    mid = bracket.bracket_rows(upto(date(2026, 4, 24)), TABLE)
+    open_ = [r for r in mid if r["chance"] is not None]
+    assert open_ and all(0 < r["chance"] < 1 for r in open_)
+    assert all(r["state"].startswith("Tied") or " lead " in r["state"] for r in open_)
+    assert {bracket.ROUNDS[r["round"]] for r in rows} == {"First round", "Conference semifinals", "Conference finals",
+                                                          "NBA Finals"}

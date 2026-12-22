@@ -34,3 +34,31 @@ def test_photos_are_off_by_default_and_never_for_practice(monkeypatch, tmp_path)
     assert 'onerror="this.remove()"' in card and "Photo: A. Author, CC BY 2.0" in card and card.index("data:image") < card.index("upload.wikimedia")
     assert pc.photo({"id": "1"}) is None  # no credit line: not shown
     assert pc.photo({"id": "practice-MIL-0"}) is None
+
+
+def test_full_credit_links_author_licence_and_source_and_only_trusted_hosts(monkeypatch):
+    monkeypatch.setenv("HOOPS_PLAYER_PHOTOS", "wikimedia")
+    entry = {"url": "https://thumb.wikimedia.org/a/b/250px-x.jpg", "author": "Jo <Snapper>", "licence": "CC BY-SA 2.0",
+             "licence_url": "https://creativecommons.org/licenses/by-sa/2.0", "credit": "Jo, CC BY-SA 2.0",
+             "source": "https://commons.wikimedia.org/wiki/File:X.jpg", "restrictions": ""}
+    monkeypatch.setattr(pc, "_index", {"1": entry, "2": {**entry, "restrictions": "personality"},
+                                       "3": {**entry, "url": "https://evil.example/x.jpg"},
+                                       "4": {**entry, "source": "javascript:alert(1)"}})
+    card = pc.card_html({"id": "1", "name": "A", "team": "NYK", "positions": ["PG"]})
+    assert 'href="https://commons.wikimedia.org/wiki/File:X.jpg"' in card and "Jo &lt;Snapper&gt;" in card
+    assert 'href="https://creativecommons.org/licenses/by-sa/2.0"' in card and "cropped" in card
+    assert 'width="56"' in card and 'loading="lazy"' in card
+    assert pc.photo({"id": "2"}) is None  # Commons' personality-rights flag: initials until reviewed
+    assert pc.photo({"id": "3"}) is None  # an image host we do not trust
+    assert "javascript:" not in pc.card_html({"id": "4", "name": "B", "team": "NYK"})
+
+
+def test_the_shipped_index_is_credited_and_never_names_a_practice_player():
+    import json
+
+    index = json.loads(pc.INDEX.read_text(encoding="utf-8"))
+    assert len(index) > 300
+    for pid, v in index.items():
+        assert not pid.startswith("practice-") and v["author"] and v["licence"] and v["source"].startswith("https://")
+        assert v["url"].startswith(("https://upload.wikimedia.org/", "https://thumb.wikimedia.org/")) and "?" not in v["url"]
+        assert v["licence"].startswith(("CC BY", "CC0", "Public domain")) and "NC" not in v["licence"]

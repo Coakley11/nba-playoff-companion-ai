@@ -194,3 +194,98 @@ def test_practice_mode_when_the_data_source_has_no_player_statistics(monkeypatch
     on.button(key="mock_start").click().run()
     click_a_pick(on)
     assert on.session_state["fantasy_mock_draft"]["picks"][0]["player_id"].startswith("practice-")
+
+
+PAGE = "import streamlit as st\nfrom fantasy.ui import render_fantasy_home\nrender_fantasy_home(st)"
+
+
+def test_a_mock_auction_runs_on_the_page(monkeypatch):
+    monkeypatch.setattr(pv, "_default", provider())
+    app = AppTest.from_string(PAGE, default_timeout=30).run()
+    app.radio(key="mock_kind").set_value("auction").run()
+    app.selectbox(key="mock_teams").select(8).run()
+    app.button(key="mock_start").click().run()
+    assert not app.exception
+    draft = app.session_state["fantasy_mock_draft"]
+    assert draft["type"] == "auction" and draft["status"] == "live"
+    app.text_input(key="mock_auction_nom_search").input("gobert").run()
+    app.button(key="mock_auction_nominate").click().run()
+    assert not app.exception
+    lot = app.session_state["fantasy_mock_draft"]["lot"]
+    assert lot and lot["nominated_by"] == "me"
+    assert app.session_state["fantasy_saved_drafts"][0]["unfinished"]  # saved from the start, for recovery
+
+
+def test_a_finished_mock_draft_becomes_a_practice_season(monkeypatch):
+    monkeypatch.setattr(pv, "_default", provider())
+    app = AppTest.from_string(PAGE, default_timeout=30).run()
+    app.selectbox(key="mock_teams").select(8).run()
+    app.button(key="mock_start").click().run()
+    for _ in range(13):
+        click_a_pick(app)
+    assert app.session_state["fantasy_mock_draft"]["status"] == "complete"
+    saved = app.session_state["fantasy_saved_drafts"]
+    assert len(saved) == 1 and not saved[0].get("unfinished")  # the finished draft replaced its autosaved copy
+    app.button(key="season_from_finish").click().run()
+    assert not app.exception
+    season = app.session_state["fantasy_practice_season"]["league"]
+    (league,) = season.values()
+    assert league["status"] == "active" and len(league["teams"]) == 8
+    app.run()
+    assert not app.exception and app.radio(key="fantasy_league_view").value == "practice"
+    shown = " ".join(str(x.value) for x in app.caption)
+    assert "against the computer teams" in shown
+
+
+def test_a_reloaded_page_offers_the_unfinished_draft_back(monkeypatch):
+    monkeypatch.setattr(pv, "_default", provider())
+    app = AppTest.from_string(PAGE, default_timeout=30).run()
+    app.button(key="mock_start").click().run()
+    click_a_pick(app)
+    del app.session_state["fantasy_mock_draft"]  # what a reload loses
+    app.run()
+    app.button(key="mock_recover").click().run()
+    draft = app.session_state["fantasy_mock_draft"]
+    assert not app.exception and draft["status"] == "paused" and any(p["team_id"] == "me" for p in draft["picks"])
+
+
+def test_invite_a_manager_by_account_name(monkeypatch, tmp_path):
+    monkeypatch.setattr(pv, "_default", provider())
+    monkeypatch.setenv("HOOPS_LEAGUE_STORE", "local")
+    monkeypatch.setenv("HOOPS_LEAGUE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("HOOPS_LEAGUE_DEV_USERS", "on")
+    from fantasy import accounts
+
+    accounts._registered.clear()
+
+    def visit(name):
+        at = AppTest.from_string(PAGE, default_timeout=30)
+        at.query_params["dev_user"] = name
+        return at.run()
+
+    def press(at, label):
+        next(b for b in at.button if b.label == label).click().run()
+        assert not at.exception, at.exception
+        return at
+
+    ann = visit("ann")
+    ann.text_input(key="create_team").input("Aces")
+    next(t for t in ann.text_input if t.label == "League name").input("Invite Test")
+    press(ann, "Create league")
+    bob = visit("bob")  # opening Leagues lists bob under his account name
+    assert "Your account name is" in " ".join(str(x.value) for x in bob.caption)
+    next(t for t in ann.text_input if t.label == "Invite by account name").input("BOB")
+    press(ann, "Find")
+    assert "Account found" in " ".join(str(x.value) for x in ann.info)
+    press(ann, "Send invitation")
+    assert "Invitation sent to bob" in " ".join(str(x.value) for x in ann.success)
+    bob.run()
+    assert "invited you to" in " ".join(str(x.value) for x in bob.markdown)
+    next(t for t in bob.text_input if t.label == "Your team name" and str(t.key).startswith("accept_team_")).input("Bob's")
+    press(bob, "Accept and join")
+    from fantasy import backend
+
+    (league,) = [g for g in backend.store().for_member("dev:bob")]
+    assert league["name"] == "Invite Test" and len(league["teams"]) == 2
+    eve = visit("eve")
+    assert "invited you" not in " ".join(str(x.value) for x in eve.markdown)

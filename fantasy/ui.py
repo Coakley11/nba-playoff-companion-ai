@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import time
 from datetime import datetime, timezone
 from typing import Any
 
 from companion.ui import recorded_banner
-from fantasy import ami, backend, draft_review, player_cards
+from fantasy import ami, auction, auction_ui, backend, draft_review, player_cards
 from fantasy import draft as dr
 from fantasy.rules import CATEGORIES, DEFAULT_SLOTS, POINTS, Settings
 from fantasy.strategy import STRATEGIES, choices
@@ -89,11 +90,13 @@ def compact(draft: dict, saved_at: str) -> dict:
     from fantasy.practice_mode import is_practice
 
     names = {p["id"]: p for p in draft["pool"]}
-    return {"saved_at": saved_at, "scoring": draft["settings"]["scoring"],
+    return {"id": draft.get("save_id") or f"draft-{int(time.time() * 1000)}", "saved_at": saved_at,
+            "scoring": draft["settings"]["scoring"], "settings": draft["settings"],
             "practice": is_practice(p["player_id"] for p in draft["picks"]),
             "teams": [{"id": t["id"], "name": t["name"]} for t in draft["teams"]],
             "picks": [{"number": p["number"], "team_id": p["team_id"], "name": names[p["player_id"]]["name"],
-                       "player_id": p["player_id"], "rank": names[p["player_id"]].get("rank"), "source": p["source"]}
+                       "player_id": p["player_id"], "rank": names[p["player_id"]].get("rank"), "source": p["source"],
+                       **({"price": p["price"]} if "price" in p else {})}
                       for p in draft["picks"]]}
 
 
@@ -104,23 +107,47 @@ def _setup(st: Any, totals: list[dict]) -> None:
         st.markdown("Practise against computer teams. Every player here is invented (practice mode).")
     else:
         st.markdown("Practise against computer teams that draft from this season's real stats.")
+    kind = st.radio("Draft type", ("snake", "auction"), horizontal=True, key="mock_kind",
+                    format_func={"snake": "Snake", "auction": "Auction (virtual budget)"}.get)
     a, b, c, d = st.columns(4)
     teams = a.selectbox("Teams", (8, 10, 12), index=1, key="mock_teams")
     scoring = b.selectbox("Scoring", list(SCORING), format_func=SCORING.get, key="mock_scoring")
-    seat = c.number_input("Your pick", 1, teams, 1, key="mock_seat")
+    seat = c.number_input("Your pick" if kind == "snake" else "Your turn to put players up", 1, teams, 1, key="mock_seat")
     clock = d.selectbox("Seconds per pick", (30, 60, 90), index=1, key="mock_clock")
+    if kind == "auction":
+        st.caption("Teams take turns putting a player up; the highest bid when the clock runs out buys him. Each team "
+                   "has $200 of virtual draft money and must keep $1 for every empty spot.")
     if st.button("Start mock draft", type="primary", key="mock_start"):
-        settings = Settings(scoring=scoring, pick_seconds=clock)
+        settings = Settings(scoring=scoring, pick_seconds=clock, draft_type=kind)
         order = [{"id": f"cpu{i}", "name": f"Computer {i}", "auto": True} for i in range(1, teams)]
         order.insert(int(seat) - 1, {"id": ME, "name": "Your team"})
+        make = auction.new_auction if kind == "auction" else dr.new_draft
         try:
-            draft = dr.new_draft(order, build_pool(totals, settings, teams=teams), settings)
+            draft = make(order, build_pool(totals, settings, teams=teams), settings)
         except dr.DraftError as exc:
             st.error(str(exc))
             return
-        dr.start(draft, time.time())
+        (auction.start if kind == "auction" else dr.start)(draft, time.time())
         st.session_state[DRAFT] = draft
         st.rerun()
+
+
+def _recover(st: Any, totals: list[dict]) -> None:
+    """After a reload or a lost connection, offer the unfinished draft back at the top of the simulator."""
+    waiting = next((x for x in st.session_state.get(SAVED) or [] if x.get("unfinished")), None)
+    if not waiting:
+        return
+    total = len(waiting["teams"]) * len(waiting["state"]["settings"]["slots"])
+    with st.container(border=True):
+        st.markdown(f"**You have an unfinished draft** from {waiting['saved_at'][:16].replace('T', ' ')} UTC: "
+                    f"{len(waiting['picks'])} of {total} picks made. It reopens paused.")
+        if st.button("Continue that draft", type="primary", key="mock_recover"):
+            try:
+                st.session_state[DRAFT] = resume_saved(waiting, totals)
+            except dr.DraftError as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
 
 
 def _advance(st: Any, draft: dict) -> list[dict]:
@@ -138,11 +165,52 @@ def _draft_player(st: Any, draft: dict, player_id: str, number: int) -> None:
         st.session_state["mock_message"] = str(exc)
 
 
-def _live(st: Any, draft: dict) -> None:
+def _live_auction(st: Any, draft: dict) -> None:
+    """A mock auction: the computer teams bid and nominate; the screen ticks every second."""
+    @st.fragment(run_every=1)
+    def room() -> None:
+        before = len(draft["picks"])
+        auction.advance(draft, time.time())
+        if draft["status"] == dr.COMPLETE:
+            st.rerun()
+        auction_ui.status(st, draft, ME, time.time())
+        auction_ui.controls(st, draft, ME, lambda change: change(draft), "mock_auction")
+        if len(draft["picks"]) != before:
+            keep_for_later(st, draft)
+
+    room()
+    a, b, c = st.columns(3)
+    if draft["status"] == dr.LIVE and a.button("Pause", key="mock_pause"):
+        auction.pause(draft, time.time())
+        st.rerun()
+    if draft["status"] == dr.PAUSED and a.button("Resume", type="primary", key="mock_resume"):
+        auction.resume(draft, time.time())
+        st.rerun()
+    if b.button("Save for later", key="mock_later", help="Keeps this draft in Saved drafts. It reopens paused."):
+        keep_for_later(st, draft)
+        del st.session_state[DRAFT]
+        st.rerun()
+    if c.button("Quit draft", key="mock_quit"):
+        _forget(st, draft.get("save_id"))
+        del st.session_state[DRAFT]
+        st.rerun()
+    auction_ui.boards(st, draft, ME)
+
+
+def _live(st: Any, draft: dict, source: DataHub | None = None) -> None:
+    if auction.is_auction(draft) and draft["status"] != dr.COMPLETE:
+        if draft.get("autosaved") is None:
+            draft["autosaved"] = 0
+            keep_for_later(st, draft)
+        _live_auction(st, draft)
+        return
     _advance(st, draft)
     if draft["status"] == dr.COMPLETE:
-        _finish(st, draft)
+        _finish(st, draft, source)
         return
+    if draft.get("autosaved") != len(draft["picks"]):  # recovery: a reload or lost connection loses nothing
+        draft["autosaved"] = len(draft["picks"])
+        keep_for_later(st, draft)
     number = len(draft["picks"]) + 1
 
     @st.fragment(run_every=1)
@@ -169,6 +237,7 @@ def _live(st: Any, draft: dict) -> None:
         del st.session_state[DRAFT]
         st.rerun()
     if c.button("Quit draft", key="mock_quit"):
+        _forget(st, draft.get("save_id"))
         del st.session_state[DRAFT]
         st.rerun()
     if message := st.session_state.pop("mock_message", None):
@@ -212,13 +281,22 @@ def _boards(st: Any, draft: dict) -> None:
         st.markdown("#### Latest picks")
         st.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": names[p["player_id"]]["name"]}
                       for p in reversed(draft["picks"][-15:])], hide_index=True, width="stretch")
+    if draft["picks"] and st.toggle("Show the draft board", key="mock_board_open"):
+        st.dataframe(draft_review.board(draft["teams"], draft["picks"], {k: v["name"] for k, v in names.items()}),
+                     hide_index=True, width="stretch")
 
 
-def _finish(st: Any, draft: dict) -> None:
+def _forget(st: Any, save_id: str | None) -> None:
+    if save_id:
+        st.session_state[SAVED] = [x for x in (st.session_state.get(SAVED) or []) if x.get("id") != save_id]
+
+
+def _finish(st: Any, draft: dict, source: DataHub | None = None) -> None:
     settings = Settings.from_state(draft["settings"])
     if not draft.get("saved"):
         entry = compact(draft, datetime.now(timezone.utc).isoformat(timespec="minutes"))
-        st.session_state[SAVED] = [entry, *(st.session_state.get(SAVED) or [])][:MAX_SAVED]
+        others = [x for x in (st.session_state.get(SAVED) or []) if x.get("id") != entry["id"]]
+        st.session_state[SAVED] = [entry, *others][:MAX_SAVED]  # replaces the autosaved unfinished copy
         draft["saved"] = True
     table = sorted(({"id": t["id"], "Team": t["name"], "Lineup value": lineup_value(dr.roster(draft, t["id"]), settings)}
                     for t in draft["teams"]), key=lambda r: -r["Lineup value"])
@@ -232,9 +310,17 @@ def _finish(st: Any, draft: dict) -> None:
         order = sorted(profile, key=profile.get, reverse=True)
         st.markdown(f"Strongest: {', '.join(map(_label, order[:3]))}. Thinnest: {', '.join(map(_label, order[-3:]))}.")
     st.dataframe([{k: v for k, v in r.items() if k != "id"} for r in table], hide_index=True, width="stretch")
-    _grades(st, draft["picks"], {p["id"]: p["rank"] for p in draft["pool"]}, draft["teams"],
-            {p["id"]: p["name"] for p in draft["pool"]})
-    if st.button("Start another draft", type="primary", key="mock_again"):
+    if auction.is_auction(draft):
+        _auction_review(st, draft)
+    else:
+        _grades(st, draft["picks"], {p["id"]: p["rank"] for p in draft["pool"]}, draft["teams"],
+                {p["id"]: p["name"] for p in draft["pool"]})
+    a, b = st.columns(2)
+    if source is not None:
+        from fantasy import practice_season_ui
+
+        practice_season_ui.start_button(st, a, compact(draft, ""), source)
+    if b.button("Start another draft", type="primary", key="mock_again"):
         del st.session_state[DRAFT]
         st.rerun()
     _boards(st, draft)
@@ -245,7 +331,7 @@ def unfinished(draft: dict, saved_at: str) -> dict:
     from fantasy.practice_mode import is_practice
 
     draft.setdefault("save_id", f"draft-{int(time.time() * 1000)}")  # before copying, so the copy keeps it
-    state = {k: v for k, v in draft.items() if k != "pool"}
+    state = copy.deepcopy({k: v for k, v in draft.items() if k != "pool"})  # never shares lists with the live draft
     if state["status"] == dr.LIVE:  # a saved draft reopens paused, with the time that was left
         dr.pause(state, time.time())
     return {"id": draft["save_id"], "saved_at": saved_at,
@@ -297,7 +383,23 @@ def _grades(st: Any, picks: list[dict], ranks: dict, teams: list[dict], names: d
                "Our estimate, from the same board the draft used.")
 
 
-def _saved(st: Any, totals: list[dict]) -> None:
+def _auction_review(st: Any, draft: dict) -> None:
+    """How each team spent: what it paid against our fair price for the same players."""
+    fair, names = auction.prices(draft), {p["id"]: p["name"] for p in draft["pool"]}
+    st.markdown("#### How the money was spent")
+    rows = []
+    for t in draft["teams"]:
+        bought = [p for p in draft["picks"] if p["team_id"] == t["id"]]
+        paid, worth = sum(p["price"] for p in bought), sum(fair.get(p["player_id"], 1) for p in bought)
+        best = max(bought, key=lambda p: fair.get(p["player_id"], 1) - p["price"], default=None)
+        rows.append({"Team": t["name"], "Paid": paid, "Fair price of players": worth, "Ahead": worth - paid,
+                     "Best buy": f"{names[best['player_id']]} ({best['price']})" if best else ""})
+    st.dataframe(sorted(rows, key=lambda r: -r["Ahead"]), hide_index=True, width="stretch")
+    st.caption("Fair price is our estimate from the same board the draft used: each player's share of the money above "
+               "one dollar a roster spot. Virtual draft dollars, not real money.")
+
+
+def _saved(st: Any, totals: list[dict], source: DataHub | None = None) -> None:
     saved = st.session_state.get(SAVED) or []
     if not saved:
         st.caption("Finished mock drafts are saved here.")
@@ -325,10 +427,16 @@ def _saved(st: Any, totals: list[dict]) -> None:
             else:
                 st.rerun()
     teams = {t["id"]: t["name"] for t in saved[i]["teams"]}
+    if st.toggle("Show the draft board", key="mock_saved_board"):
+        st.dataframe(draft_review.board(saved[i]["teams"], saved[i]["picks"], {}), hide_index=True, width="stretch")
+    if not saved[i].get("unfinished") and source is not None:
+        from fantasy import practice_season_ui
+
+        practice_season_ui.start_button(st, st, saved[i], source, key="saved")
     st.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": p["name"]} for p in saved[i]["picks"]],
                  hide_index=True, width="stretch")
     ranks = {p["player_id"]: p["rank"] for p in saved[i]["picks"] if p.get("rank") and p.get("player_id")}
-    if ranks:  # drafts saved before grades existed have no ranks
+    if ranks and (saved[i].get("settings") or {}).get("draft_type") != "auction":  # drafts saved before grades existed have no ranks
         _grades(st, saved[i]["picks"], ranks, saved[i]["teams"], {p["player_id"]: p["name"] for p in saved[i]["picks"]})
     new_name = st.text_input("Name this draft", value=saved[i].get("name", ""), max_chars=40, key=f"mock_saved_name_{i}")
     if new_name != saved[i].get("name", "") and st.button("Save the name", key="mock_saved_rename"):
@@ -424,7 +532,11 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
         ["Draft simulator", "Leagues", "Ask AMI", "Player rankings", "Trade analyzer", "Saved drafts"])
     with draft_tab:
         current = st.session_state.get(DRAFT)
-        _live(st, current) if current else _setup(st, totals.data)
+        if current:
+            _live(st, current, source)
+        else:
+            _recover(st, totals.data)
+            _setup(st, totals.data)
     with ranks_tab:
         scoring = st.radio("Scoring", list(SCORING), format_func=SCORING.get, horizontal=True, key="rank_scoring")
         ranked = build_pool(totals.data, Settings(scoring=scoring))
@@ -435,10 +547,12 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
     with trade_tab:
         _trade(st)
     with saved_tab:
-        _saved(st, totals.data)
+        _saved(st, totals.data, source)
     with league_tab:
+        from fantasy import practice_season_ui
         from fantasy.league_ui import render_leagues
 
-        render_leagues(st, source, totals.data)
+        if not practice_season_ui.render(st, source, totals.data):
+            render_leagues(st, source, totals.data)
     with ami_tab:
         _ask(st, source, totals.data)

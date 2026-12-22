@@ -74,9 +74,39 @@ def start(draft: dict, now: float, *, armed: bool = True) -> None:
     (``arm``), as in Baseball Explorer, so a slow first page load cannot cost anyone their pick."""
     if draft["status"] != WAITING:
         raise DraftError("This draft has already started.")
-    draft["status"], draft["started_at"] = LIVE, now
+    draft["status"], draft["started_at"], draft["starts_at"] = LIVE, now, None
     draft["deadline"] = now + draft["settings"]["pick_seconds"] if armed else None
     _touch(draft)
+
+
+COUNTDOWNS = (10, 30, 60, 120)  # seconds the commissioner can give everyone before the first pick
+
+
+def count_down(draft: dict, now: float, seconds: int) -> None:
+    """Start the draft in ``seconds``, so every manager sees it coming (Baseball Explorer's start countdown)."""
+    if draft["status"] != WAITING:
+        raise DraftError("This draft has already started.")
+    if seconds not in COUNTDOWNS:
+        raise DraftError("Choose one of the countdown lengths offered.")
+    draft["starts_at"] = now + seconds
+    _touch(draft)
+
+
+def stop_countdown(draft: dict) -> None:
+    if draft["status"] != WAITING or not draft.get("starts_at"):
+        raise DraftError("There is no countdown to stop.")
+    draft["starts_at"] = None
+    _touch(draft)
+
+
+def countdown_left(draft: dict, now: float) -> float | None:
+    when = draft.get("starts_at") if draft["status"] == WAITING else None
+    return max(0.0, when - now) if when else None
+
+
+def countdown_due(draft: dict, now: float) -> bool:
+    left = countdown_left(draft, now)
+    return left is not None and left <= 0
 
 
 def arm(draft: dict, now: float) -> bool:

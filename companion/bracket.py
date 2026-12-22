@@ -19,6 +19,28 @@ HOME_GAMES = (True, True, False, False, True, False, True)  # for the team with 
 HALF = {1: "a", 4: "a", 5: "a", 8: "a", 2: "b", 3: "b", 6: "b", 7: "b"}
 
 
+ROUNDS = {1: "First round", 2: "Conference semifinals", 3: "Conference finals", 4: "NBA Finals"}
+
+
+def bracket_rows(games: list[dict], standings: list[dict]) -> list[dict]:
+    """One row per series for the bracket view: where it stands and, while it is open, each side's chance."""
+    from hoops_core.teams import nickname
+
+    rating = ratings(games)
+    rows = []
+    for s in series_list(games, standings):
+        a, b = sorted(s["teams"], key=lambda t: (-s["wins"][t], t != s["home"]))
+        wa, wb = s["wins"][a], s["wins"][b]
+        if s["winner"]:
+            state, chance = f"{nickname(s['winner'])} won {max(wa, wb)}-{min(wa, wb)}", None
+        else:
+            state = f"Tied {wa}-{wb}" if wa == wb else f"{nickname(a)} lead {wa}-{wb}"
+            chance = series_chance(a, b, wa, wb, s["home"] == a, rating)
+        rows.append({"round": s["round"], "conference": s["conference"], "teams": (a, b), "state": state,
+                     "chance": chance, "leader": a})
+    return rows
+
+
 def ratings(games: list[dict]) -> dict[str, float]:
     margins: dict[str, list[int]] = defaultdict(list)
     for g in games:
@@ -82,20 +104,23 @@ def series_chance(a: str, b: str, wins_a: int, wins_b: int, a_has_home: bool, ra
     return go(wins_a, wins_b)
 
 
-def title_chances(games: list[dict], standings: list[dict], sims: int = 3000, seed: int = 7) -> dict[str, float]:
-    """Each team's chance of winning the title from the bracket as it stands. Empty if the bracket is incomplete."""
+def round_chances(games: list[dict], standings: list[dict], sims: int = 3000, seed: int = 7) -> dict[str, list[float]]:
+    """Each team's chance of winning round 1, 2, 3 and the Finals (so the last number is the title), simulated from
+    the bracket as it stands; a round already won counts as certain. Empty if the bracket is incomplete."""
     series = series_list(games, standings)
     if len([s for s in series if s["round"] == 1]) != 8:
         return {}
     rating, seeds = ratings(games), {r["tricode"]: r["rank"] for r in standings}
     wins = {r["tricode"]: r["wins"] for r in standings}
-    rng, champs = random.Random(seed), defaultdict(int)
+    rng, won = random.Random(seed), defaultdict(lambda: [0, 0, 0, 0])
     first = [i for i, s in enumerate(series) if s["round"] == 1]
     for _ in range(sims):
         alive = []
         for i in first:
             s = series[i]
             alive.append(_play(s["teams"], s["wins"], s["home"], rating, rng))
+        for t in alive:
+            won[t][0] += 1
         for rnd in (2, 3, 4):
             meeting = _meetings(series, alive, rnd, seeds)
             nxt = []
@@ -104,8 +129,15 @@ def title_chances(games: list[dict], standings: list[dict], sims: int = 3000, se
                 home = a if (wins.get(a, 0), -seeds.get(a, 99)) >= (wins.get(b, 0), -seeds.get(b, 99)) else b
                 nxt.append(_play((a, b), known["wins"] if known else {a: 0, b: 0}, home, rating, rng))
             alive = nxt
-        champs[alive[0]] += 1
-    return {t: n / sims for t, n in champs.items()}
+            for t in alive:
+                won[t][rnd - 1] += 1
+    teams = {t for s in series if s["round"] == 1 for t in s["teams"]}
+    return {t: [n / sims for n in won[t]] for t in teams}
+
+
+def title_chances(games: list[dict], standings: list[dict], sims: int = 3000, seed: int = 7) -> dict[str, float]:
+    """Each team's chance of winning the title from the bracket as it stands. Empty if the bracket is incomplete."""
+    return {t: r[3] for t, r in round_chances(games, standings, sims, seed).items() if r[3] > 0}
 
 
 def _meetings(series: list[dict], alive: list[str], rnd: int, seeds: dict[str, int]) -> list[tuple]:

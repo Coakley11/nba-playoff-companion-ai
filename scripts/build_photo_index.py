@@ -1,11 +1,17 @@
-"""Build data/player_photo_index.json from Wikimedia Commons: python scripts/build_photo_index.py
+"""Build fantasy/player_photo_index.json from Wikimedia Commons: python scripts/build_photo_index.py
 
 For every player id in the current season, looks up the Wikidata entry with that NBA.com id (property P3647), its
-image (P18), and the image's licence and author from Commons, so each photo can carry its credit line. Only images
-under a licence that allows reuse with credit (CC BY, CC BY-SA, CC0, public domain) are kept.
+image (P18), and the image's licence, author and file page from Commons, so each photo carries a full credit.
 
-Run only after the owner decides to show real players' photos; then set [basketball] player_photos = "wikimedia".
-About 10 requests to Wikidata and Commons, no key, no cost.
+Kept only when the image's own licence allows commercial reuse and its conditions can be met: CC BY or CC BY-SA
+(any version or port; credit the author, name and link the licence, link the source, note the crop), CC0 or public
+domain. Left out: non-commercial or no-derivatives licences, GFDL-only images (the full licence text would have to
+travel with the image), fair-use files, and any CC BY / BY-SA image without a named author, whose credit could not be
+given. Commons' own restriction flags (for example "personality" rights) are kept with each entry for review before
+any public commercial release (owner decision, 2026-12-22).
+
+Turn photos on with [basketball] player_photos = "wikimedia". About 15 requests to Wikidata and Commons, no key,
+no cost; nothing is fetched while pages draw.
 """
 
 from __future__ import annotations
@@ -22,7 +28,8 @@ sys.path.insert(0, str(ROOT))
 from fantasy.player_cards import INDEX  # noqa: E402
 
 AGENT = {"User-Agent": "BasketballCompanion/0.1 (photo index; contact via repository)"}
-ALLOWED = re.compile(r"^(CC BY(-SA)? [0-9.]+|CC0|Public domain|PD)", re.I)
+ATTRIBUTION = re.compile(r"^CC BY(-SA)? [0-9.]+", re.I)  # commercial use allowed with credit
+FREE = re.compile(r"^(CC0|Public domain|PD\b)", re.I)  # no conditions
 
 
 def _get(url: str) -> dict:
@@ -58,16 +65,35 @@ def main() -> None:
         for page in pages.values():
             info = (page.get("imageinfo") or [{}])[0]
             ext = info.get("extmetadata") or {}
-            licence = (ext.get("LicenseShortName") or {}).get("value", "")
-            artist = re.sub(r"<[^>]+>", "", (ext.get("Artist") or {}).get("value", "")).strip()[:80]
-            meta[page.get("title", "").removeprefix("File:")] = (info.get("thumburl"), licence, artist)
+
+            def field(name: str) -> str:
+                return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", str((ext.get(name) or {}).get("value", "")))).strip()
+
+            meta[page.get("title", "").removeprefix("File:")] = {
+                "url": info.get("thumburl"), "licence": field("LicenseShortName"), "licence_url": field("LicenseUrl"),
+                "author": field("Artist")[:80], "source": info.get("descriptionurl"),
+                "restrictions": field("Restrictions"), "nonfree": field("NonFree").lower() == "true"}
+    skipped = {"licence": 0, "author": 0}
     for pid, f in found.items():
-        url, licence, artist = meta.get(f, (None, "", ""))
-        if url and ALLOWED.match(licence):
-            index[pid] = {"url": url, "credit": f"{artist or 'Unknown author'}, {licence}, via Wikimedia Commons"}
-    INDEX.parent.mkdir(parents=True, exist_ok=True)
-    INDEX.write_text(json.dumps(index, indent=1), encoding="utf-8")
-    print(f"{len(ids)} players, {len(found)} with a Wikidata image, {len(index)} usable with credit -> {INDEX}")
+        m = meta.get(f)
+        if not m or not m["url"] or m["nonfree"]:
+            skipped["licence"] += 1
+            continue
+        if FREE.match(m["licence"]):
+            author = m["author"] or "Unknown author"
+        elif ATTRIBUTION.match(m["licence"]) and m["author"] and m["author"].lower() not in ("unknown", "unknown author"):
+            author = m["author"]
+        else:
+            skipped["author" if ATTRIBUTION.match(m["licence"]) else "licence"] += 1
+            continue
+        index[pid] = {"url": m["url"].split("?", 1)[0],  # without Commons' tracking parameters "author": author, "licence": m["licence"], "licence_url": m["licence_url"],
+                      "source": m["source"], "restrictions": m["restrictions"],
+                      "credit": f"{author}, {m['licence']}, via Wikimedia Commons"}
+    INDEX.write_text(json.dumps(index, indent=1, sort_keys=True), encoding="utf-8")
+    flagged = sum(bool(v["restrictions"]) for v in index.values())
+    print(f"{len(ids)} players, {len(found)} with a Wikidata image, {len(index)} usable with full credit "
+          f"(left out: {skipped['licence']} licence, {skipped['author']} no named author; {flagged} carry a Commons "
+          f"restriction flag) -> {INDEX}")
 
 
 if __name__ == "__main__":

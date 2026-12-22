@@ -34,7 +34,7 @@ TEAM_COLORS = {
     "TOR": ("#CE1141", "#000000"), "UTA": ("#002B5C", "#F9A01B"), "WAS": ("#002B5C", "#E31837"),
 }
 _NEUTRAL = ("#3f4a5a", "#c4ced4")
-INDEX = Path(__file__).resolve().parent.parent / "data" / "player_photo_index.json"  # built by scripts/build_photo_index.py
+INDEX = Path(__file__).resolve().parent / "player_photo_index.json"  # built by scripts/build_photo_index.py; ships with the app
 _index: dict | None = None
 
 
@@ -81,7 +81,22 @@ def photo(player: dict) -> dict | None:
     if setting("player_photos", "initials").lower() != "wikimedia" or str(player.get("id", "")).startswith("practice-"):
         return None
     found = _photo_index().get(str(player.get("id", "")))
-    return found if found and found.get("url") and found.get("credit") else None
+    if not found or not found.get("url") or not found.get("credit") or not _safe(found["url"], _IMAGE_HOSTS):
+        return None
+    if found.get("restrictions"):  # e.g. Commons' "personality rights" warning: initials until the owner's review
+        return None
+    return found
+
+
+_IMAGE_HOSTS = ("upload.wikimedia.org", "thumb.wikimedia.org")
+_LINK_HOSTS = ("commons.wikimedia.org", "creativecommons.org", "en.wikipedia.org")
+
+
+def _safe(url: str, hosts: tuple[str, ...]) -> bool:
+    from urllib.parse import urlparse
+
+    u = urlparse(str(url or ""))
+    return u.scheme == "https" and u.hostname in hosts
 
 
 def _chip(label: str, value: str) -> str:
@@ -103,6 +118,23 @@ STYLE = """<style>
 _LINE = (("PTS", "pts"), ("REB", "reb"), ("AST", "ast"), ("STL", "stl"), ("BLK", "blk"), ("FG3M", "3pm"))
 
 
+def _link(text: str, url: str | None) -> str:
+    if url and _safe(url, _LINK_HOSTS):
+        return f'<a href="{html.escape(url)}" target="_blank" rel="noopener noreferrer">{html.escape(text)}</a>'
+    return html.escape(text)
+
+
+def _credit(real: dict) -> str:
+    """Author, licence and source, as CC BY and BY-SA require: 'Photo: Author, CC BY-SA 4.0, via Wikimedia Commons'.
+    Older index entries that only have a credit line show it as it is."""
+    if real.get("author") and real.get("licence"):
+        text = (f'{_link(real["author"], real.get("source"))}, {_link(real["licence"], real.get("licence_url"))}, '
+                "via Wikimedia Commons, cropped")
+    else:
+        text = html.escape(real["credit"])
+    return f'<div class="hc-credit">Photo: {text}</div>'
+
+
 def card_html(player: dict, note: str = "") -> str:
     """One player card. Every value is escaped: names come from data feeds."""
     pos = "/".join(player.get("positions") or []) or ""
@@ -110,14 +142,14 @@ def card_html(player: dict, note: str = "") -> str:
     real = photo(player)
     pic = f'<img src="{badge}" alt="">'
     if real:  # the photo sits over the badge; on any error it removes itself and the badge shows
-        pic += (f'<img src="{html.escape(real["url"])}" alt="" loading="lazy" referrerpolicy="no-referrer" '
-                'onerror="this.remove()">')
+        pic += (f'<img src="{html.escape(real["url"])}" alt="" width="56" height="56" loading="lazy" '
+                'decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">')
     stats = player.get("stats") or {}
     chips = "".join(_chip(label, f"{stats[k]:.1f}") for k, label in _LINE if k in stats)
     if "FGA" in stats and stats.get("FGA"):
         chips += _chip("fg", f"{stats['FGM'] / stats['FGA']:.0%}")
     tag = '<span class="hc-tag">PRACTICE</span>' if str(player.get("id", "")).startswith("practice-") else ""
-    credit = f'<div class="hc-credit">Photo: {html.escape(real["credit"])}</div>' if real else ""
+    credit = _credit(real) if real else ""
     sub = " · ".join(html.escape(str(x)) for x in (player.get("team", ""), pos, note) if x)
     return (f'<div class="hc-card"><div class="hc-pic">{pic}</div><div>'
             f'<div class="hc-name">{html.escape(str(player.get("name", "")))}{tag}</div>'
