@@ -196,10 +196,11 @@ def unfinished(draft: dict, saved_at: str) -> dict:
     """An unfinished draft without its player pool, which is rebuilt from the season's numbers to continue."""
     from fantasy.practice_mode import is_practice
 
+    draft.setdefault("save_id", f"draft-{int(time.time() * 1000)}")  # before copying, so the copy keeps it
     state = {k: v for k, v in draft.items() if k != "pool"}
     if state["status"] == dr.LIVE:  # a saved draft reopens paused, with the time that was left
         dr.pause(state, time.time())
-    return {"id": draft.setdefault("save_id", f"draft-{int(time.time() * 1000)}"), "saved_at": saved_at,
+    return {"id": draft["save_id"], "saved_at": saved_at,
             "unfinished": True, "scoring": draft["settings"]["scoring"], "teams": draft["teams"],
             "practice": is_practice(p["player_id"] for p in draft["picks"]) or is_practice(p["id"] for p in draft["pool"][:1]),
             "picks": [{"number": p["number"], "team_id": p["team_id"], "player_id": p["player_id"],
