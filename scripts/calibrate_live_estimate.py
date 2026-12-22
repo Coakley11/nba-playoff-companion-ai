@@ -35,10 +35,10 @@ def main(path: str) -> None:
             lead = sum(g["home"]["periods"][:q]) - sum(g["away"]["periods"][:q])
             rows.append((g["date"] > TUNED_UNTIL, q, lead, expected, (4 - q) * 720, home_won))
     print(f"{len(done)} games, {sum(r[0] for r in rows) // 3} of them after December 8")
-    saved = wp.MARGIN_SD
+    saved = wp.LIVE_SD
     try:
         for spread in (14.5, 15.5, 16.5):
-            wp.MARGIN_SD = spread
+            wp.LIVE_SD = spread
             for fresh in (False, True):
                 mine = [r for r in rows if r[0] == fresh]
                 probs = [(wp.home_win_probability(e, lead=l, seconds_left=s), w) for _, _, l, e, s, w in mine]
@@ -49,7 +49,7 @@ def main(path: str) -> None:
                 print(f"spread {spread}: {'after Dec 8' if fresh else 'to Dec 8   '} Brier {brier:.4f} | "
                       f"at 90%+: {len(sure)} calls, said {said:.1%}, happened {came:.1%}")
     finally:
-        wp.MARGIN_SD = saved
+        wp.LIVE_SD = saved
 
 
 if __name__ == "__main__":

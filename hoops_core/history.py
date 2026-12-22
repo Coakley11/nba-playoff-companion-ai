@@ -17,7 +17,8 @@ from pathlib import Path
 from hoops_core.teams import TEAMS
 
 FILE = Path(__file__).resolve().parent.parent / "game.csv"
-SOURCE = "a public archive of NBA game results, 1946-47 to 2022-23. Not the NBA's official record"
+SOURCE = ("the NBA Database by Wyatt Walsh (Kaggle, CC BY-SA 4.0), built from NBA.com statistics, 1946-47 to 2022-23. "
+          "Not the NBA's official record")
 _lock = threading.Lock()
 _loaded: dict | None = None
 
