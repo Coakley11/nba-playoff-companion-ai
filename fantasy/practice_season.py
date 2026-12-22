@@ -94,6 +94,30 @@ def usual_last_day(season: str):
     return first_sunday + timedelta(days=7)
 
 
+def correct_calendar(league: dict, last_day: Any) -> str | None:
+    """Once the real NBA calendar loads, fix the length of a season that was started on the estimated last day.
+    The week-by-week schedule keeps every earlier week, so only weeks not yet played change. Returns a note to show."""
+    if not league.get("calendar_estimated"):
+        return None
+    from datetime import date
+
+    league.pop("calendar_estimated", None)
+    league["calendar_last_day"] = last_day.isoformat()
+    if league["status"] != lg.ACTIVE:
+        return None
+    settings = Settings.from_state(league["settings"])
+    try:
+        weeks = season.regular_weeks(date.fromisoformat(league["start"]), last_day, settings)
+    except lg.LeagueError:
+        return None
+    played = max((r["week"] for r in league["results"]), default=0)
+    if weeks == len(league["schedule"]) or weeks <= played:
+        return None
+    league["schedule"] = lg.round_robin(list(league["teams"]), weeks)
+    return (f"The NBA calendar has loaded. Your regular season now has {weeks} weeks, to fit the real calendar; "
+            "the weeks already played are unchanged.")
+
+
 def current(store: SessionStore) -> dict | None:
     keys = store.keys("league")
     return store.load("league", keys[0]) if keys else None
