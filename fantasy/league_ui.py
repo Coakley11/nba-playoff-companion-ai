@@ -162,7 +162,7 @@ def _join(s: Screen) -> None:
 def _league(s: Screen, g: dict) -> None:
     from fantasy.practice_mode import LABEL, is_practice
 
-    if is_practice(p["id"] for p in s.totals[:1]) or is_practice(x for r in g["rosters"].values() for x in r):
+    if is_practice(p.get("player_id", "") for p in s.totals[:1]) or is_practice(x for r in g["rosters"].values() for x in r):
         s.st.info(f"Practice league. {LABEL}")
     if g["status"] == lg.FORMING:
         _lobby(s, g)
