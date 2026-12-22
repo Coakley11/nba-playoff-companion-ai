@@ -103,3 +103,25 @@ def test_saved_finished_drafts_replace_their_autosaved_copy():
     done = compact(draft, "b")
     assert auto["id"] == done["id"] == "draft-1" and done["settings"] == draft["settings"]
     assert auto["state"]["picks"] is not draft["picks"]  # the saved copy never shares lists with the live draft
+
+
+def test_the_season_button_waits_briefly_for_a_calendar_that_is_still_loading():
+    from fantasy import practice_season_ui as ui
+    from hoops_core.sourced import Sourced
+
+    class Source:
+        calls = 0
+
+        def schedule(self, season):
+            Source.calls += 1
+            if Source.calls < 3:
+                return Sourced(None, None, "x", loading=True)
+            return Sourced([{"date": LAST, "type": "regular"}, {"date": date(2027, 4, 20), "type": "playoffs"}], 1.0, "x")
+
+    assert ui._last_day(Source(), TODAY, wait=5) == LAST
+
+    class Down:
+        def schedule(self, season):
+            return Sourced(None, None, "x", error="down")
+
+    assert ui._last_day(Down(), TODAY, wait=5) is None  # a failure is not waited on

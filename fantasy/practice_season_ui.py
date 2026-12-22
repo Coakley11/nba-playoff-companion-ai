@@ -15,14 +15,22 @@ YOU = backend.Visitor("me", "You", "")
 VIEW = "fantasy_league_view"
 
 
-def _last_day(source: DataHub, today: Any) -> Any:
-    schedule = source.schedule(season_for(today))
-    days = [x["date"] for x in schedule.data or [] if x["type"] == "regular"] if schedule.ok else []
-    return max(days) if days else None
+def _last_day(source: DataHub, today: Any, wait: float = 10.0) -> Any:
+    """The regular season's last day. The calendar loads in the background, so give it a few seconds."""
+    end = time.monotonic() + wait
+    while True:
+        schedule = source.schedule(season_for(today))
+        days = [x["date"] for x in schedule.data or [] if x["type"] == "regular"] if schedule.ok else []
+        if days:
+            return max(days)
+        if not schedule.loading or time.monotonic() > end:
+            return None
+        time.sleep(0.5)
 
 
 def start_button(st: Any, where: Any, entry: dict, source: DataHub, key: str = "finish") -> None:
     """'Play a season with this team', for a finished mock draft."""
+    source.schedule(season_for(eastern_today(source.now())))  # start loading the calendar now, before the click
     have = ps.current(ps.SessionStore(st.session_state))
     label = "Replace my practice season with this team" if have else "Play a season with this team"
     if not where.button(label, key=f"season_from_{key}",
@@ -32,7 +40,8 @@ def start_button(st: Any, where: Any, entry: dict, source: DataHub, key: str = "
     today = eastern_today(source.now())
     last = _last_day(source, today)
     if last is None:
-        st.error("The NBA calendar is not available just now, so the season cannot be set up. Try again in a minute.")
+        st.warning("The NBA calendar is still loading, and the season needs it to set the weeks. Try again in a minute; "
+                   "your draft is saved.")
         return
     try:
         league = ps.from_draft(entry, YOU.id, YOU.name, "My team", today, last, time.time())
