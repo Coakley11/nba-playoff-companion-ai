@@ -116,6 +116,10 @@ def _live(st: Any, draft: dict) -> None:
     if draft["status"] == dr.PAUSED and b.button("Resume", type="primary", key="mock_resume"):
         dr.resume(draft, time.time())
         st.rerun()
+    if c.button("Save for later", key="mock_later", help="Keeps this draft in Saved drafts. It reopens paused."):
+        keep_for_later(st, draft)
+        del st.session_state[DRAFT]
+        st.rerun()
     if c.button("Quit draft", key="mock_quit"):
         del st.session_state[DRAFT]
         st.rerun()
@@ -188,6 +192,40 @@ def _finish(st: Any, draft: dict) -> None:
     _boards(st, draft)
 
 
+def unfinished(draft: dict, saved_at: str) -> dict:
+    """An unfinished draft without its player pool, which is rebuilt from the season's numbers to continue."""
+    from fantasy.practice_mode import is_practice
+
+    state = {k: v for k, v in draft.items() if k != "pool"}
+    if state["status"] == dr.LIVE:  # a saved draft reopens paused, with the time that was left
+        dr.pause(state, time.time())
+    return {"id": draft.setdefault("save_id", f"draft-{int(time.time() * 1000)}"), "saved_at": saved_at,
+            "unfinished": True, "scoring": draft["settings"]["scoring"], "teams": draft["teams"],
+            "practice": is_practice(p["player_id"] for p in draft["picks"]) or is_practice(p["id"] for p in draft["pool"][:1]),
+            "picks": [{"number": p["number"], "team_id": p["team_id"], "player_id": p["player_id"],
+                       "name": next((q["name"] for q in draft["pool"] if q["id"] == p["player_id"]), p["player_id"])}
+                      for p in draft["picks"]], "state": state}
+
+
+def keep_for_later(st: Any, draft: dict) -> None:
+    """Save under the draft's own identity: continuing and saving again replaces the same entry, never another one."""
+    entry = unfinished(draft, datetime.now(timezone.utc).isoformat(timespec="minutes"))
+    others = [s for s in (st.session_state.get(SAVED) or []) if s.get("id") != entry["id"]]
+    st.session_state[SAVED] = [entry, *others][:MAX_SAVED]
+
+
+def resume_saved(entry: dict, totals: list[dict]) -> dict:
+    """Rebuild a saved unfinished draft with today's player pool. Drafted players keep their places."""
+    state = dict(entry["state"])
+    settings = Settings.from_state(state["settings"])
+    state["pool"] = build_pool(totals, settings, teams=len(state["teams"]))
+    have = {p["id"] for p in state["pool"]}
+    missing = [p["player_id"] for p in state["picks"] if p["player_id"] not in have]
+    if missing:
+        raise dr.DraftError("Some drafted players are no longer in the player list, so this draft cannot continue.")
+    return state
+
+
 def _grades(st: Any, picks: list[dict], ranks: dict, teams: list[dict], names: dict) -> None:
     """Draft grades: every pick against its place on the board, as in Baseball Explorer's post-draft analysis."""
     r = draft_review.review(picks, ranks, teams)
@@ -210,7 +248,7 @@ def _grades(st: Any, picks: list[dict], ranks: dict, teams: list[dict], names: d
                "Our estimate, from the same board the draft used.")
 
 
-def _saved(st: Any) -> None:
+def _saved(st: Any, totals: list[dict]) -> None:
     saved = st.session_state.get(SAVED) or []
     if not saved:
         st.caption("Finished mock drafts are saved here.")
@@ -227,6 +265,16 @@ def _saved(st: Any) -> None:
                                            + (" (practice)" if practice(i) else ""))
     if practice(i):
         st.info(LABEL)
+    if saved[i].get("unfinished"):
+        total = len(saved[i]["teams"]) * len(saved[i]["state"]["settings"]["slots"])
+        st.markdown(f"**Unfinished:** {len(saved[i]['picks'])} of {total} picks made.")
+        if st.button("Continue this draft", type="primary", key="mock_saved_continue"):
+            try:
+                st.session_state[DRAFT] = resume_saved(saved[i], totals)
+            except dr.DraftError as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
     teams = {t["id"]: t["name"] for t in saved[i]["teams"]}
     st.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": p["name"]} for p in saved[i]["picks"]],
                  hide_index=True, width="stretch")
@@ -337,7 +385,7 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
     with trade_tab:
         _trade(st)
     with saved_tab:
-        _saved(st)
+        _saved(st, totals.data)
     with league_tab:
         from fantasy.league_ui import render_leagues
 

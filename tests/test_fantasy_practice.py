@@ -65,3 +65,27 @@ def test_saved_practice_drafts_stay_marked():
     saved = compact(draft, "2026-12-21T23:00")
     assert saved["practice"] and saved["picks"][0]["player_id"] == "practice-NYK-0"
     assert practice_mode.is_practice(["practice-NYK-0"]) and not practice_mode.is_practice(["203507"])
+
+
+def test_an_unfinished_draft_is_kept_and_continues_under_its_own_identity():
+    """Baseball's continuation rules: saved without the pool, reopened paused, saved again in the same place."""
+    from fantasy import draft as dr
+    from fantasy.ui import resume_saved, unfinished
+
+    supplier = PracticeSupplier(today=lambda: date(2026, 12, 20))
+    totals = supplier.player_totals("2026-27")
+    settings = Settings()
+    draft = dr.new_draft([{"id": "me", "name": "You"}, {"id": "cpu1", "name": "C", "auto": True}],
+                         build_pool(totals, settings, teams=2), settings)
+    dr.start(draft, 0)
+    dr.pick(draft, "me", draft["pool"][0]["id"], 1, 1)
+    saved = unfinished(draft, "2026-12-22T10:00")
+    assert saved["unfinished"] and saved["practice"] and "pool" not in saved["state"]
+    assert saved["state"]["status"] == dr.PAUSED and len(saved["picks"]) == 1
+    again = resume_saved(saved, totals)
+    assert again["picks"] == draft["picks"] and again["status"] == dr.PAUSED and again["pool"]
+    assert unfinished(again, "2026-12-22T11:00")["id"] == saved["id"]  # the same entry, not a new one
+    import pytest
+
+    with pytest.raises(dr.DraftError):  # practice picks cannot continue against a different player list
+        resume_saved(saved, [t for t in totals if t["player_id"] != draft["pool"][0]["id"]])
