@@ -112,5 +112,6 @@ def test_the_customer_setting_keeps_live_pages_for_the_postseason(app, monkeypat
     text = page_text(app)
     assert "opens when the playoffs begin" in text and "Playoff picture" not in text
     assert "opens when the playoffs begin" in go(app, "Live Game Center")
+    assert "opens when the playoffs begin" in go(app, "Standings")
     monkeypatch.setenv("HOOPS_LIVE_SEASON", "all")
     assert "opens when the playoffs begin" not in go(app, "My Team Today")

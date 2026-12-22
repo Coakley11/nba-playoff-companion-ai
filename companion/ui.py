@@ -518,6 +518,10 @@ def render_live_center(st: Any, source: DataHub) -> None:
 def render_standings(st: Any, source: DataHub) -> None:
     st.title(STANDINGS)
     recorded_banner(st, source)
+    is_open, first = companion_open(source)
+    if not is_open:  # the customer product has no regular-season standings or predictions
+        render_closed(st, first)
+        return
     team = load_profile(st).team
     loaded = _load(source)
     table = loaded["standings"]
