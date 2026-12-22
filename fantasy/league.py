@@ -315,10 +315,9 @@ def expire_trades(league: dict, now: float) -> None:
 
 
 def _open_trade(league: dict, trade_id: str, now: float | None = None) -> dict:
-    if now is not None:
-        expire_trades(league, now)
+    """The offer, if it can still be answered. Checks expiry without changing anything (expire_trades records it)."""
     offer = next((t for t in league["trades"] if t["id"] == trade_id), None)
-    if not offer or offer["status"] != "open":
+    if not offer or offer["status"] != "open" or (now is not None and now - offer["at"] > TRADE_DAYS * 86400):
         raise LeagueError("That offer is no longer open.")
     return offer
 

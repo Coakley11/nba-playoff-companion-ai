@@ -507,7 +507,18 @@ def _trades(s: Screen, g: dict) -> None:
     def names(ids: list[str]) -> str:
         return ", ".join(_name(players, p) for p in ids)
 
-    for t in [t for t in g["trades"] if t["status"] == "open"]:
+    for t in [t for t in g["trades"] if t["status"] == "review" and g["commissioner"] == s.visitor.id]:
+        with st.container(border=True):
+            st.markdown(f"**Waiting for your review:** {plain(g['teams'][t['from']]['name'])} give {names(t['give'])}; "
+                        f"{plain(g['teams'][t['to']]['name'])} give {names(t['get'])}. It goes through on its own after "
+                        f"{lg.REVIEW_HOURS} hours.")
+            a, b = st.columns(2)
+            for col, label, yes in ((a, "Approve", True), (b, "Veto", False)):
+                if col.button(label, key=f"tr_rev_{label}_{t['id']}"):
+                    s.do(g["id"], lambda d, i=t["id"], y=yes: lg.review_trade(d, s.visitor.id, i, y, time.time()),
+                         "Trade approved." if yes else "Trade vetoed.")
+                    st.rerun()
+    for t in [t for t in g["trades"] if t["status"] == "open" and time.time() - t["at"] <= lg.TRADE_DAYS * 86400]:
         sent = t["from"] == team
         with st.container(border=True):
             other_name = plain(g["teams"][t["to"] if sent else t["from"]]["name"])
@@ -519,6 +530,8 @@ def _trades(s: Screen, g: dict) -> None:
                     s.do(g["id"], lambda d, i=t["id"]: lg.withdraw_trade(d, s.visitor.id, i), "Offer withdrawn.")
                     st.rerun()
                 continue
+            st.caption(f"Offers expire {lg.TRADE_DAYS} days after they are sent. To counter, build a different offer "
+                       "below and send it as a counter.")
             a, b = st.columns(2)
             for col, label, yes in ((a, "Accept", True), (b, "Decline", False)):
                 if col.button(label, key=f"tr_{label}_{t['id']}"):
@@ -538,6 +551,11 @@ def _trades(s: Screen, g: dict) -> None:
         st.markdown(f"{r['verdict']}. Your best lineup {r['my_change']:+.1f}, theirs {r['their_change']:+.1f}.")
         if st.button("Send offer", key="tr_send", disabled=not r["legal"]):
             s.do(g["id"], lambda d: lg.propose_trade(d, s.visitor.id, other, give, get, time.time()), "Offer sent.")
+            st.rerun()
+        received = next((t for t in g["trades"] if t["status"] == "open" and t["to"] == team and t["from"] == other), None)
+        if received and st.button("Send as a counter to their offer", key="tr_counter", disabled=not r["legal"]):
+            s.do(g["id"], lambda d: lg.counter_trade(d, s.visitor.id, received["id"], give, get, time.time()),
+                 "Counter-offer sent. Their offer is closed.")
             st.rerun()
 
 
