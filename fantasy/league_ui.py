@@ -8,7 +8,7 @@ from typing import Any
 
 from streamlit.errors import StreamlitAPIException
 
-from fantasy import ami, backend, rooms, season
+from fantasy import ami, backend, rooms, season, weekly
 from fantasy import draft as dr
 from fantasy import league as lg
 from fantasy.rules import CATEGORIES, POINTS, Settings
@@ -54,6 +54,13 @@ class Screen:
         if done:
             self.st.session_state[NOTE] = ("success", done)
         return True
+
+    def next_week(self, league: dict) -> tuple[int, date, date, dict]:
+        """The week the next lineup is for, its dates, and games per NBA team in it (empty if no schedule)."""
+        week = season.current_week(league, self.today) + 1
+        start, end = season.bounds(league, week)
+        schedule = self.source.schedule(season_for(start))
+        return week, start, end, weekly.games_by_team(schedule.data, start, end) if schedule.ok else {}
 
     def lines(self, start: date, end: date) -> list[dict] | None:
         """Every player's games between two days, or None if they are not complete yet."""
@@ -423,9 +430,23 @@ def _my_team(s: Screen, g: dict) -> None:
         s.do(g["id"], lambda d: season.set_lineup(d, s.visitor.id, chosen, players), "Lineup saved.")
         st.rerun()
     st.caption("Lineups lock on Monday. Empty spots are filled with your best eligible bench players.")
-    st.dataframe([{"Player": _name(players, p), "Starting": "Yes" if p in now_starting else "",
-                   "Value": round(players[p]["value"], 1) if p in players else None} for p in roster],
-                 hide_index=True, width="stretch")
+    settings = Settings.from_state(g["settings"])
+    week, start, end, games = s.next_week(g)
+
+    def row(p: str) -> dict:
+        out = {"Player": _name(players, p), "Starting": "Yes" if p in now_starting else "",
+               "Value": round(players[p]["value"], 1) if p in players else None}
+        if games and p in players:
+            o = weekly.outlook(players[p], games.get(players[p]["team"], 0), settings)
+            out[f"Games, week {week}"] = o["games"]
+            if "projected_points" in o:
+                out["Projected points"] = o["projected_points"]
+        return out
+
+    st.dataframe([row(p) for p in roster], hide_index=True, width="stretch")
+    if games:
+        st.caption(f"Week {week} is {start:%b} {start.day} to {end:%b} {end.day}. Projected points are an estimate: points "
+                   "per game so far, times games, times how often the player has played. Not a guarantee.")
 
 
 def _free_agents(s: Screen, g: dict) -> None:
@@ -447,6 +468,16 @@ def _free_agents(s: Screen, g: dict) -> None:
         else:
             s.do(g["id"], lambda d: lg.add_drop(d, s.visitor.id, add or None, drop or None, players, time.time()), "Done.")
         st.rerun()
+    week, start, end, games = s.next_week(g)
+    if games:
+        settings = Settings.from_state(g["settings"])
+        picks = weekly.best_pickups(s.pool(g), taken, games, settings)
+        if picks:
+            st.markdown(f"**Best pickups for week {week}** ({start:%b} {start.day} to {end:%b} {end.day})")
+            st.dataframe([{"Player": plain(r["name"]), "Team": r["team"], "Games": r["games"],
+                           **({"Projected points": r["projected_points"]} if "projected_points" in r else
+                              {"Value a game": round(r["value"], 2)})} for r in picks], hide_index=True, width="stretch")
+            st.caption("Ranked by value times expected games this week. An estimate, not a guarantee.")
     for c in g["claims"]:
         x, y = st.columns([4, 1])
         x.markdown(f"Claim: {_name(players, c['add'])}" + (f", dropping {_name(players, c['drop'])}" if c["drop"] else ""))
