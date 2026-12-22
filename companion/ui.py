@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from typing import Any
 
-from companion import briefing, facts, game_feed, game_story, legacy, team_report
+from companion import briefing, facts, game_feed, game_story, legacy, live_chat, team_report
 from companion.profile import MAX_PLAYERS, SESSION_KEY, CompanionProfile, from_state
 from hoops_core import ai, teams
 from hoops_core import playoff_odds
@@ -413,6 +413,10 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
         st.caption("Drawn from the scores we have seen while someone was watching, so parts of the game can be missing.")
     if game["status"] == "final":
         told += _render_game_detail(st, source, games, game, side)
+    if game["status"] in ("live", "final"):
+        _ask_companion(st, chosen, live_chat.Context(
+            team=teams.nickname(side), headline=brief.headline, lines=[line.text for line in brief.lines], feed=feed,
+            series=[x for x in (series_history_line(games, side),) if x]))
     ai_block(st, f"Explain this game to a {teams.TEAMS[side]['name']} fan.", told, "ai_live", question=True)
     if any(line.kind == briefing.ESTIMATE for line in brief.lines):
         st.caption(f"{wp.LABEL}: our own model. It does not know about injuries and is not betting advice.")
@@ -420,6 +424,23 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
     with st.expander("All of today's games", expanded=False):
         for g in known:
             st.markdown(f"- {_game_label(g, team)}")
+
+
+def _ask_companion(st: Any, game_id: str, ctx: live_chat.Context) -> None:
+    """Questions about this game, answered from the facts above. Answers update as the game moves."""
+    st.markdown(f"#### Ask your companion about the {ctx.team}")
+    pick = getattr(st, "pills", None)
+    quick = (pick("Quick questions", live_chat.QUICK, key=f"ask_quick_{game_id}") if pick else
+             st.radio("Quick questions", ["", *live_chat.QUICK], horizontal=True, key=f"ask_quick_{game_id}"))
+    typed = st.text_input("Or ask your own", key=f"ask_typed_{game_id}", max_chars=200,
+                          placeholder="For example: can they still win this?")
+    question = (typed or quick or "").strip()
+    if not question:
+        return
+    st.markdown(f"**{question}**")
+    for text in live_chat.answer(question, ctx):
+        st.markdown(f"- {text}")
+    st.caption("Answered from the facts on this page, and updated as the game goes on. Estimates are ours, not guarantees.")
 
 
 def render_live_center(st: Any, source: DataHub) -> None:
