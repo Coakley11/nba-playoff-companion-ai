@@ -31,7 +31,7 @@ def app(monkeypatch, tmp_path):
     monkeypatch.setattr(ws, "_PERSISTED_FILE", tmp_path / "suite_active_workspace.json")
     monkeypatch.setattr(reg, "REGISTRY_FILE", tmp_path / "workspaces" / "_ownership_registry.json")
     monkeypatch.setattr(reg, "ACTIVE_DIR", tmp_path / "workspaces" / "_active")
-    at = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=50)
+    at = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=120)  # first runs parse the 18,000-line app: 61-75 s on a busy VM (Dec 21)
     return at
 
 
