@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from companion.ui import recorded_banner
-from fantasy import ami, backend, player_cards
+from fantasy import ami, backend, draft_review, player_cards
 from fantasy import draft as dr
 from fantasy.rules import CATEGORIES, DEFAULT_SLOTS, POINTS, Settings
 from fantasy.strategy import STRATEGIES, choices
@@ -45,7 +45,8 @@ def compact(draft: dict, saved_at: str) -> dict:
             "practice": is_practice(p["player_id"] for p in draft["picks"]),
             "teams": [{"id": t["id"], "name": t["name"]} for t in draft["teams"]],
             "picks": [{"number": p["number"], "team_id": p["team_id"], "name": names[p["player_id"]]["name"],
-                       "player_id": p["player_id"], "source": p["source"]} for p in draft["picks"]]}
+                       "player_id": p["player_id"], "rank": names[p["player_id"]]["rank"], "source": p["source"]}
+                      for p in draft["picks"]]}
 
 
 def _setup(st: Any, totals: list[dict]) -> None:
@@ -179,10 +180,34 @@ def _finish(st: Any, draft: dict) -> None:
         order = sorted(profile, key=profile.get, reverse=True)
         st.markdown(f"Strongest: {', '.join(map(_label, order[:3]))}. Thinnest: {', '.join(map(_label, order[-3:]))}.")
     st.dataframe([{k: v for k, v in r.items() if k != "id"} for r in table], hide_index=True, width="stretch")
+    _grades(st, draft["picks"], {p["id"]: p["rank"] for p in draft["pool"]}, draft["teams"],
+            {p["id"]: p["name"] for p in draft["pool"]})
     if st.button("Start another draft", type="primary", key="mock_again"):
         del st.session_state[DRAFT]
         st.rerun()
     _boards(st, draft)
+
+
+def _grades(st: Any, picks: list[dict], ranks: dict, teams: list[dict], names: dict) -> None:
+    """Draft grades: every pick against its place on the board, as in Baseball Explorer's post-draft analysis."""
+    r = draft_review.review(picks, ranks, teams)
+    if not r["teams"]:
+        return
+    st.markdown("#### Draft grades")
+    who = {t["id"]: t["name"] for t in teams}
+
+    def pick_text(g: dict) -> str:
+        return f"{names.get(g['player_id'], g['player_id'])} (pick {g['number']}, board No. {ranks[g['player_id']]})"
+
+    st.dataframe([{"Team": t["name"], "Grade": t["grade"], "Picks of value, average": t["value"],
+                   "Best pick": pick_text(t["best"]), "Reach": pick_text(t["worst"])}
+                  for t in sorted(r["teams"].values(), key=lambda t: -t["value"])], hide_index=True, width="stretch")
+    with st.expander("Your picks, graded", expanded=False):
+        st.dataframe([{"Pick": g["number"], "Player": names.get(g["player_id"], g["player_id"]),
+                       "Board": ranks[g["player_id"]], "Grade": g["grade"]}
+                      for g in r["picks"] if who.get(g["team_id"]) == who.get(ME)], hide_index=True, width="stretch")
+    st.caption("A pick's grade is how much later it came than the player's place on our board, measured in rounds. "
+               "Our estimate, from the same board the draft used.")
 
 
 def _saved(st: Any) -> None:
@@ -196,7 +221,8 @@ def _saved(st: Any) -> None:
         return bool(saved[i].get("practice")) or is_practice(p.get("player_id", "") for p in saved[i]["picks"])
 
     i = st.selectbox("Saved draft", range(len(saved)), key="mock_saved_pick",
-                     format_func=lambda i: f"{saved[i]['saved_at'][:10]}, {len(saved[i]['teams'])} teams, "
+                     format_func=lambda i: (f"{saved[i]['name']}: " if saved[i].get("name") else "")
+                                           + f"{saved[i]['saved_at'][:10]}, {len(saved[i]['teams'])} teams, "
                                            f"{SCORING.get(saved[i]['scoring'], saved[i]['scoring'])}"
                                            + (" (practice)" if practice(i) else ""))
     if practice(i):
@@ -204,6 +230,14 @@ def _saved(st: Any) -> None:
     teams = {t["id"]: t["name"] for t in saved[i]["teams"]}
     st.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": p["name"]} for p in saved[i]["picks"]],
                  hide_index=True, width="stretch")
+    ranks = {p["player_id"]: p["rank"] for p in saved[i]["picks"] if p.get("rank") and p.get("player_id")}
+    if ranks:  # drafts saved before grades existed have no ranks
+        _grades(st, saved[i]["picks"], ranks, saved[i]["teams"], {p["player_id"]: p["name"] for p in saved[i]["picks"]})
+    new_name = st.text_input("Name this draft", value=saved[i].get("name", ""), max_chars=40, key=f"mock_saved_name_{i}")
+    if new_name != saved[i].get("name", "") and st.button("Save the name", key="mock_saved_rename"):
+        saved[i]["name"] = new_name.strip()
+        st.session_state[SAVED] = saved
+        st.rerun()
     if st.button("Delete this draft", key="mock_saved_delete"):
         st.session_state[SAVED] = saved[:i] + saved[i + 1:]
         st.rerun()
