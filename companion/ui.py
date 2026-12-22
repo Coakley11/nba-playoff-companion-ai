@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from typing import Any
 
-from companion import briefing, facts, game_story, legacy, team_report
+from companion import briefing, facts, game_feed, game_story, legacy, team_report
 from companion.profile import MAX_PLAYERS, SESSION_KEY, CompanionProfile, from_state
 from hoops_core import ai, teams
 from hoops_core import playoff_odds
@@ -399,6 +399,14 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
         st.markdown(f"- {line.text}")
     told = [brief.headline, *(line.text for line in brief.lines)]
     trail = source.trail(chosen)
+    feed = game_feed.events(trail, teams.nickname(game["home"]["tricode"]), teams.nickname(game["away"]["tricode"]))
+    if game["status"] == "live" and feed:
+        st.markdown("#### Game feed")
+        for item in feed[:8]:
+            st.markdown(f"- **{item['when']}** {item['text']}")
+        told += [f"{i['when']}: {i['text']}" for i in feed[:8]]
+        st.caption("From the scores seen while this game has been followed, a few times a minute, so some baskets "
+                   "between updates are not shown separately.")
     if game["status"] == "live" and len(trail) >= 4:
         _chance_chart(st, trail, facts.pregame_estimate(games, game)["expected_margin"],
                       game["home"]["tricode"] == side, side)
