@@ -32,9 +32,8 @@ def events(trail: list[dict], home: str, away: str) -> list[dict]:
             out.append({"at": now, "kind": "tie", "text": f"Tied up at {now['home']}."})
         for side, name in (("home", home), ("away", away)):
             margin = lead_now if side == "home" else -lead_now
-            if margin >= 10 and margin > best[side]:
-                if best[side] < 10 or margin >= best[side] + 5:
-                    out.append({"at": now, "kind": "biggest lead", "text": f"Biggest lead of the game so far: the {name} by {margin}."})
+            if margin >= 10 and (best[side] < 10 or margin >= best[side] + 5):  # best: the lead last mentioned
+                out.append({"at": now, "kind": "biggest lead", "text": f"Biggest lead of the game so far: the {name} by {margin}."})
                 best[side] = margin
         scored = {"home": now["home"] - before["home"], "away": now["away"] - before["away"]}
         if scored["home"] and scored["away"]:

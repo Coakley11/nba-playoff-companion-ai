@@ -18,7 +18,7 @@ def test_lead_changes_ties_runs_and_period_ends():
     texts = [i["text"] for i in feed]
     assert texts[0] == "Lead change: the Celtics go in front, Celtics 30, Knicks 28."  # newest first
     assert "Tied up at 12." in texts and "End of Q1: Celtics 20, Knicks 28." in texts
-    assert any(t.startswith("The Knicks are on a 8-0 run since Q1 9:20") for t in texts)
+    assert "The Knicks are on a 10-0 run since Q1 10:00." in texts
     assert any(t.startswith("The Celtics are on a 10-0 run") for t in texts)
     assert len(texts) == len(set(texts))
 
