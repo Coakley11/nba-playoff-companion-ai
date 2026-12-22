@@ -125,11 +125,14 @@ def _create(s: Screen) -> None:
         size = a.selectbox("Teams", (2, 4, 6, 8, 10, 12), index=3)
         mode = b.selectbox("Scoring", list(SCORING), format_func=SCORING.get)
         clock = c.selectbox("Seconds per pick", (30, 60, 90, 120), index=1)
+        review = s.st.checkbox("The commissioner reviews trades before they go through", value=False,
+                               help=f"Agreed trades wait up to {lg.REVIEW_HOURS} hours for approval or a veto.")
         sent = s.st.form_submit_button("Create league")
     if not sent:
         return
     try:
-        settings = Settings(scoring=mode, pick_seconds=clock, playoff_teams=2 if size < 6 else 4)
+        settings = Settings(scoring=mode, pick_seconds=clock, playoff_teams=2 if size < 6 else 4,
+                            trade_review="commissioner" if review else "none")
         doc = lg.create(name, s.visitor.id, s.visitor.name, team, settings, size, time.time())
         create(s.store, "league", doc["id"], doc)
     except _SAFE as exc:
