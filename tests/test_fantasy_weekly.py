@@ -58,3 +58,18 @@ def test_search_ignores_accents_and_case():
     pool = [{"id": "1", "name": "Nikola Jokić", "team": "DEN", "positions": ["C"]},
             {"id": "2", "name": "Luka Dončić", "team": "LAL", "positions": ["PG"]}]
     assert [x["id"] for x in matching(pool, "jokic")] == ["1"] and [x["id"] for x in matching(pool, "DONCIC")] == ["2"]
+
+
+def test_suggested_moves_help_the_lineup_and_keep_it_legal():
+    from fantasy.trades import suggest_moves
+
+    def p(pid, value, pos):
+        return {"id": pid, "name": pid, "team": "NYK", "value": value, "points": value, "availability": 1.0, "positions": pos}
+
+    settings = Settings(scoring=POINTS, slots=("PG", "C", "BN"))
+    mine = [p("pg", 30, ["PG"]), p("c", 10, ["C"]), p("bench", 5, ["PG"])]
+    free = [p("big", 25, ["C"]), p("guard", 12, ["PG"]), p("tiny", 1, ["C"])]
+    moves = suggest_moves(mine, free, settings)
+    assert moves[0]["add"]["id"] == "big" and moves[0]["drop"]["id"] in ("c", "bench") and moves[0]["gain"] == 15
+    assert all(m["add"]["id"] != "tiny" for m in moves)  # never a move that does not help
+    assert len({m["drop"]["id"] for m in moves}) == len(moves)

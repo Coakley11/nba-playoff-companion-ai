@@ -485,9 +485,19 @@ def _free_agents(s: Screen, g: dict) -> None:
         else:
             s.do(g["id"], lambda d: lg.add_drop(d, s.visitor.id, add or None, drop or None, players, time.time()), "Done.")
         st.rerun()
+    from fantasy.trades import suggest_moves
+
+    settings = Settings.from_state(g["settings"])
+    moves = suggest_moves([players[p] for p in g["rosters"][team] if p in players],
+                          [players[p] for p in free if p not in held and p in players], settings)
+    if moves:
+        st.markdown("**Suggested moves for your team**")
+        st.dataframe([{"Add": plain(m["add"]["name"]), "Drop": plain(m["drop"]["name"]),
+                       "Lineup gain": m["gain"]} for m in moves], hide_index=True, width="stretch")
+        st.caption("Each move makes your best starting lineup stronger by this season's numbers, and keeps every "
+                   "roster spot legal. Players on waivers are left out; claim them instead.")
     week, start, end, games = s.next_week(g)
     if games:
-        settings = Settings.from_state(g["settings"])
         picks = weekly.best_pickups(s.pool(g), taken, games, settings)
         if picks:
             st.markdown(f"**Best pickups for week {week}** ({start:%b} {start.day} to {end:%b} {end.day})")
