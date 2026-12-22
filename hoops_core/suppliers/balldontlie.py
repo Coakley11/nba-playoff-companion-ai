@@ -67,8 +67,8 @@ def _http_get(url: str, key: str, params: list[tuple[str, str]]) -> dict:
 
 
 def _clock(raw: Any) -> float | None:
-    """Seconds left in the period from "3:44", "Q3 3:44" or, in the last minute, "44.1"."""
-    found = re.fullmatch(r"(?:(?:Q|OT)\d*\s+)?(?:(\d{1,2}):)?(\d{1,2}(?:\.\d+)?)", str(raw or "").strip(), re.I)
+    """Seconds left in the period from "3:44", "Q3 3:44" or, in the last minute, "Q1 :49.2" (as sent live) or "44.1"."""
+    found = re.fullmatch(r"(?:(?:Q|OT)\d*\s+)?(?:(\d{1,2})?:)?(\d{1,2}(?:\.\d+)?)", str(raw or "").strip(), re.I)
     seconds = int(found[1] or 0) * 60 + float(found[2]) if found else None
     return seconds if seconds is not None and seconds <= 720 else None
 
