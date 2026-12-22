@@ -303,6 +303,7 @@ def _room(s: Screen, g: dict) -> None:
             _again(st)
     _my_draft(s, g, draft, team)
     _boards(s, draft, team)
+    _room_chat(s, g)
 
 
 def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
@@ -549,6 +550,20 @@ def _table(s: Screen, g: dict) -> None:
         for m in rnd:
             won = f", won by {plain(g['teams'][m['winner']]['name'])}" if m["winner"] else ""
             s.st.markdown(f"- {plain(g['teams'][m['a']]['name'])} against {plain(g['teams'][m['b']]['name'])}{won}")
+
+
+def _room_chat(s: Screen, g: dict) -> None:
+    """The league's talk, inside the draft room. Messages live in the league, picks in the draft, so a message can
+    never hold up or undo a pick (Baseball's lesson: chat must not touch the board's revision)."""
+    st, league = s.st, s.store.load("league", g["id"]) or g
+    with st.expander("Draft chat", expanded=True):
+        for m in league["messages"][-8:]:
+            st.markdown(f"**{plain(m['name'])}**: {plain(m['body'])}")
+        key = f"room_talk_{g['id']}_{len(league['messages'])}"
+        a, b = st.columns([5, 1], vertical_alignment="bottom")
+        body = a.text_input("Message", max_chars=300, key=key, placeholder="Say something to the league")
+        if b.button("Send", key="room_talk_send") and body.strip():
+            s.do(g["id"], lambda d: lg.post(d, s.visitor.id, body, time.time()))
 
 
 def _talk(s: Screen, g: dict) -> None:
