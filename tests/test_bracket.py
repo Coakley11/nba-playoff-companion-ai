@@ -37,7 +37,7 @@ def test_series_chances_behave():
 
 
 def test_title_chances_follow_the_bracket():
-    start = bracket.title_chances(upto(date(2026, 4, 19)), TABLE, sims=800)
+    start = bracket.title_chances(upto(date(2026, 4, 20)), TABLE, sims=800)
     assert len(start) >= 10 and abs(sum(start.values()) - 1) < 1e-9
     finals = bracket.title_chances(upto(date(2026, 6, 3)), TABLE, sims=800)
     assert set(finals) == {"NYK", "SAS"} and abs(sum(finals.values()) - 1) < 1e-9
