@@ -210,3 +210,16 @@ def test_the_first_clock_waits_for_the_manager_on_the_clock():
     dr.start(paused, 0, armed=False)
     dr.pause(paused, 10)
     assert paused["left"] == paused["settings"]["pick_seconds"]
+
+
+def test_every_roster_preset_drafts_to_the_end():
+    from fantasy.rules import ROSTER_PRESETS
+
+    pool = build_pool(provider().player_totals("2026-27").data, Settings())
+    for name, slots in ROSTER_PRESETS.items():
+        settings = Settings(slots=slots)
+        d = dr.new_draft([{"id": f"t{i}", "name": f"T{i}", "auto": True} for i in range(8)], pool, settings)
+        dr.start(d, 0)
+        dr.advance(d, 1)
+        assert d["status"] == dr.COMPLETE and len(d["picks"]) == 8 * len(slots), name
+        assert all(roster_fits(dr.roster(d, f"t{i}"), list(slots)) for i in range(8))
