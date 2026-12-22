@@ -63,11 +63,19 @@ def _compare(st: Any, ranked: list[dict]) -> None:
     if len(ranked) < 2:
         return
     st.markdown("#### Compare two players")
+    from fantasy.widgets import matching  # search first: long menus freeze browsers (no more than 40 shown)
+
     by_id = {p["id"]: p for p in ranked}
-    ids = list(by_id)
     x, y = st.columns(2)
-    a = x.selectbox("First player", ids, index=0, key="cmp_a", format_func=lambda i: by_id[i]["name"])
-    b = y.selectbox("Second player", ids, index=1, key="cmp_b", format_func=lambda i: by_id[i]["name"])
+    picks = []
+    for col, label, key, default in ((x, "First player", "cmp_a", 0), (y, "Second player", "cmp_b", 1)):
+        found = [p["id"] for p in matching(ranked, col.text_input(f"Find the {label.lower()}", key=f"{key}_find"))]
+        if not found:
+            col.caption("No player matches.")
+            return
+        picks.append(col.selectbox(label, found, index=min(default, len(found) - 1), key=key,
+                                   format_func=lambda i: by_id[i]["name"]))
+    a, b = picks
     if a == b:
         st.caption("Choose two different players.")
         return
