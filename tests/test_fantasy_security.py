@@ -65,7 +65,7 @@ def test_rights_end_the_moment_they_are_handed_over_or_removed():
     refused(g, lg.change_settings, "u0", S, 0)
     lg.remove_member(g, "u2", "u3", 0)
     refused(g, lg.post, "u3", "still here?", 0)
-    assert not any(x["id"] == g["id"] for x in [] if "u3" in x["members"])
+    assert "u3" not in g["members"]
 
 
 def test_only_members_find_a_league_and_leagues_stay_apart():
