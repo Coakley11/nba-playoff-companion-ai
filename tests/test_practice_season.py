@@ -125,3 +125,8 @@ def test_the_season_button_waits_briefly_for_a_calendar_that_is_still_loading():
             return Sourced(None, None, "x", error="down")
 
     assert ui._last_day(Down(), TODAY, wait=5) is None  # a failure is not waited on
+
+
+def test_the_usual_last_day_matches_recent_seasons():
+    assert [ps.usual_last_day(s) for s in ("2023-24", "2024-25", "2025-26", "2026-27")] == [
+        date(2024, 4, 14), date(2025, 4, 13), date(2026, 4, 12), date(2027, 4, 11)]
