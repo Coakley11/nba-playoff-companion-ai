@@ -50,6 +50,7 @@ class Settings:
     pick_seconds: int = 60
     playoff_teams: int = 4
     waiver_days: int = 1
+    trade_review: str = "none"  # "none", or "commissioner": an accepted trade waits for the commissioner
 
     def __post_init__(self) -> None:
         if self.scoring not in (POINTS, CATEGORIES):
@@ -62,6 +63,8 @@ class Settings:
             raise ValueError("unknown scoring statistic")
         if self.playoff_teams not in (2, 4, 8):
             raise ValueError("playoffs take 2, 4 or 8 teams")
+        if self.trade_review not in ("none", "commissioner"):
+            raise ValueError("unknown trade review")
 
     @property
     def roster_size(self) -> int:
