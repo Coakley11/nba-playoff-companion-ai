@@ -211,16 +211,54 @@ def playoff_lines(schedule: Sourced, standings: Sourced, team: str) -> list[str]
     if not schedule.ok or not standings.ok or not any(g["type"] == "playoffs" for g in games):
         return []
     out = bracket.rooting(games, standings.data, team)
-    key = (schedule.fetched_at, len(games))
-    with _odds_lock:
-        if key not in _titles:
-            _titles.clear()
-            _titles[key] = bracket.title_chances(games, standings.data)
-    chance = _titles[key].get(team)
+    path = round_odds(schedule, standings).get(team)
+    chance = path[3] if path else None
     if chance is not None and chance not in (0.0, 1.0):
         out.append(f"{wp.LABEL}: {playoff_odds.percent(chance)} chance the {teams.nickname(team)} win the title, "
                    "simulated from the bracket as it stands.")
+    if path and 0 < path[3] < 1:
+        steps = [f"{playoff_odds.percent(p)} {name}" for p, name in zip(path[:3], PATH_NAMES) if p < 1]
+        if steps:
+            out.append(f"{wp.LABEL}, path to the title: " + ", ".join(steps) + ".")
     return out
+
+
+PATH_NAMES = ("to win the first round", "to reach the conference finals", "to reach the Finals")
+
+
+def round_odds(schedule: Sourced, standings: Sourced) -> dict[str, list[float]]:
+    """Every team's chance of winning each round, worked out once per copy of the schedule."""
+    key = (schedule.fetched_at, len(schedule.data or []))
+    with _odds_lock:
+        if key not in _titles:
+            _titles.clear()
+            _titles[key] = bracket.round_chances(schedule.data or [], standings.data or [])
+        return _titles[key]
+
+
+def render_bracket(st: Any, schedule: Sourced, standings: Sourced, team: str) -> None:
+    """The playoff bracket: every series by round, where it stands, and the chance for the side ahead."""
+    games = schedule.data or []
+    if not schedule.ok or not standings.ok or not any(g["type"] == "playoffs" for g in games):
+        return
+    rows = bracket.bracket_rows(games, standings.data)
+    if not rows:
+        return
+    st.markdown("#### Playoff bracket")
+    st.dataframe([{"": "★" if team in r["teams"] else "", "Round": bracket.ROUNDS[r["round"]],
+                   "Series": f"{teams.nickname(r['teams'][0])} vs {teams.nickname(r['teams'][1])}",
+                   "Where it stands": r["state"],
+                   "Chance for the side ahead": playoff_odds.percent(r["chance"]) if r["chance"] is not None else ""}
+                  for r in sorted(rows, key=lambda r: (-r["round"], r["conference"]))], hide_index=True, width="stretch")
+    odds = round_odds(schedule, standings)
+    if odds:
+        alive = sorted(((v, t) for t, v in odds.items() if v[3] > 0), reverse=True)
+        st.dataframe([{"": "★" if t == team else "", "Team": teams.nickname(t),
+                       "Second round": playoff_odds.percent(v[0]), "Conference finals": playoff_odds.percent(v[1]),
+                       "Finals": playoff_odds.percent(v[2]), "Title": playoff_odds.percent(v[3])} for v, t in alive],
+                     hide_index=True, width="stretch")
+    st.caption(f"{wp.LABEL}: series chances from each team's season ratings and home court in the 2-2-1-1-1 format, "
+               "simulated from the bracket as it stands. Estimates, not guarantees.")
 
 
 def series_history_line(games: list[dict], team: str) -> str:
@@ -529,6 +567,7 @@ def render_standings(st: Any, source: DataHub) -> None:
     if not table.ok:
         _unavailable(st, table, "the standings")
         return
+    render_bracket(st, loaded["schedule"], table, team)
     mine = teams.TEAMS[team]["conference"]
     outlook = facts.conference_outlook(table.data, team)
     if outlook:
