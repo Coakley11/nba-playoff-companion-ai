@@ -443,6 +443,51 @@ def render_legacy(st: Any, source: DataHub) -> None:
     profile = load_profile(st)
     _pick_team(st, profile)
     render_franchise_climb(st, profile.team, provider=source)
+    render_history(st, profile.team)
+
+
+def _ranges(years: list[int]) -> str:
+    """[1960, 1961, 1975] -> '1960-61, 1961-62, 1975-76', shortened when long."""
+    from hoops_core.history import label
+
+    shown = [label(y) for y in years]
+    return ", ".join(shown) if len(shown) <= 6 else ", ".join(shown[:5]) + f" and {len(shown) - 5} more"
+
+
+def render_history(st: Any, team: str) -> None:
+    """Every season in the archive: record, margin and how the playoffs went."""
+    from hoops_core import history
+
+    if not history.available():
+        return
+    s = history.summary(team)
+    if not s:
+        return
+    st.markdown("### Franchise history")
+    nick = teams.nickname(team)
+    titles = s["titles"]
+    st.markdown(
+        f"- {s['seasons']} seasons in the archive, {s['first']} to {s['last']}: {s['wins']:,}-{s['losses']:,} in the regular season.\n"
+        f"- Playoffs in {s['playoff_years']} of the {s['playoff_known']} seasons whose playoff games the archive has.\n"
+        f"- {briefing.plural(len(titles), 'championship')}" + (f": {', '.join(titles)}." if titles else ".") + "\n"
+        f"- Best season: {s['best'].label}, {s['best'].wins}-{s['best'].losses}. "
+        f"Hardest: {s['worst'].label}, {s['worst'].wins}-{s['worst'].losses}.")
+    if len(s["names"]) > 1:
+        st.caption("Also played as " + ", ".join(n for n in s["names"] if n != teams.TEAMS[team]["name"]) + ".")
+    others = sorted(t for t in teams.TEAMS if t != team)
+    rival = st.selectbox("All-time head-to-head with", others, key=f"history_rival_{team}",
+                         format_func=lambda t: teams.TEAMS[t]["name"])
+    ours, theirs = history.head_to_head(team, rival)
+    if ours + theirs:
+        st.markdown(f"The {nick} are {ours}-{theirs} against the {teams.nickname(rival)} in the archive, playoffs included.")
+    with st.expander(f"All {s['seasons']} seasons", expanded=False):
+        st.dataframe([{"Season": x.label, "Team": x.name, "W": x.wins, "L": x.losses, "Margin": round(x.margin, 1),
+                       "Playoffs": "not in the archive" if x.playoffs == "missing" else x.playoffs}
+                      for x in reversed(history.franchise(team)) if x.complete], hide_index=True, width="stretch")
+    note = f"Worked out from {history.SOURCE}."
+    if s["missing"]:
+        note += f" Seasons not in it: {_ranges(s['missing'])}."
+    st.caption(note)
 
 
 def render_franchise_climb(st: Any, team_name: str, *, provider: DataHub | None = None) -> None:
