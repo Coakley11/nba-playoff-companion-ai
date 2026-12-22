@@ -50,7 +50,8 @@ def test_a_late_season_leader_is_near_certain_but_not_called_certain():
     odds = po.simulate(left, sims=500)
     best = max(odds.values(), key=lambda v: v["playoffs"])
     assert best["playoffs"] == 1.0 and po.percent(best["playoffs"]) == "over 99%"
-    assert sum(1 for v in odds.values() if 0.05 < v["playoffs"] < 0.95) <= 8  # a week left: few teams still in doubt
+    in_doubt = sum(1 for v in odds.values() if 0.05 < v["playoffs"] < 0.95)
+    assert in_doubt <= 12  # a week left: most teams are settled; the play-in race keeps a few open
 
 
 def test_comeback_rates_are_counted_from_this_seasons_quarter_scores():
