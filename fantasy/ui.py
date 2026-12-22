@@ -45,7 +45,7 @@ def compact(draft: dict, saved_at: str) -> dict:
             "practice": is_practice(p["player_id"] for p in draft["picks"]),
             "teams": [{"id": t["id"], "name": t["name"]} for t in draft["teams"]],
             "picks": [{"number": p["number"], "team_id": p["team_id"], "name": names[p["player_id"]]["name"],
-                       "player_id": p["player_id"], "rank": names[p["player_id"]]["rank"], "source": p["source"]}
+                       "player_id": p["player_id"], "rank": names[p["player_id"]].get("rank"), "source": p["source"]}
                       for p in draft["picks"]]}
 
 
