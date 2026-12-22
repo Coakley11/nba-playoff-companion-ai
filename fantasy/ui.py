@@ -255,8 +255,13 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
     source = provider or default_provider()
     recorded_banner(st, source)
     if not source.offers("player_totals"):
-        st.info("Fantasy needs player statistics, and the current data source does not include them.")
-        return
+        from fantasy import practice_mode
+
+        if not practice_mode.enabled():
+            st.info("Fantasy needs player statistics, and the current data source does not include them.")
+            return
+        source = practice_mode.provider(source)
+        st.info(practice_mode.NOTICE)
     totals = source.player_totals(season_for(eastern_today(source.now())))
     if not totals.ok:
         st.error("We could not load this season's player stats, and there is no saved copy yet. Try again in a minute.")

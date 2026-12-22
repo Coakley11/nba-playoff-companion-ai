@@ -102,3 +102,15 @@ def test_no_invented_logs_or_standouts():
     assert sa.win_prob(5, 4, True, clock="PT00M10.00S") == 99
     assert sa.win_prob(-4, 4, False, final=True) == 0
     assert sa.win_prob(5, 4, True, clock="12:00") < 85
+
+
+def test_the_customer_setting_keeps_live_pages_for_the_postseason(app, monkeypatch):
+    """live_season = "playoffs": in December the live pages say the companion opens with the playoffs."""
+    monkeypatch.setenv("HOOPS_LIVE_SEASON", "playoffs")
+    app.run()
+    assert not app.exception
+    text = page_text(app)
+    assert "opens when the playoffs begin" in text and "Playoff picture" not in text
+    assert "opens when the playoffs begin" in go(app, "Live Game Center")
+    monkeypatch.setenv("HOOPS_LIVE_SEASON", "all")
+    assert "opens when the playoffs begin" not in go(app, "My Team Today")

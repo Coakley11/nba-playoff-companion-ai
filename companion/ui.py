@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import timedelta
 from typing import Any
 
-from companion import briefing, facts, game_story, legacy
+from companion import briefing, facts, game_feed, game_story, legacy, live_chat, team_report
 from companion.profile import MAX_PLAYERS, SESSION_KEY, CompanionProfile, from_state
 from hoops_core import ai, teams
+from hoops_core import playoff_odds
 from hoops_core import win_probability as wp
 from hoops_core.navigation import LEGACY, LIVE, STANDINGS, TODAY
 from hoops_core.provider import DataHub, default_provider
-from hoops_core.season import eastern_today, season_for
+from hoops_core.config import setting
+from hoops_core.season import eastern_today, season_for, season_phase
 from hoops_core.sourced import Sourced
 
 LIVE_REFRESH_SECONDS = 25
@@ -96,6 +99,27 @@ def ai_block(st: Any, task: str, lines: list[str], key: str, *, question: bool =
         st.caption("Written by AI from the facts on this page.")
 
 
+_odds: dict[tuple, dict] = {}
+_odds_lock = threading.Lock()
+
+
+def playoff_chances(schedule: Sourced) -> dict:
+    """Simulated playoff chances for this copy of the schedule, worked out once and shared by every visitor."""
+    if not schedule.ok:
+        return {}
+    key = (schedule.fetched_at, len(schedule.data))
+    with _odds_lock:
+        if key not in _odds:
+            _odds.clear()
+            _odds[key] = playoff_odds.simulate(schedule.data)
+        return _odds[key]
+
+
+ODDS_NOTE = ("Playoff chances: our own estimate from 4,000 simulations of the rest of the season, the play-in and the "
+             "playoffs, using this season's scoring margins and home court. Tie-breaks are drawn at random. It does not "
+             "know about injuries or trades.")
+
+
 # --- one game -----------------------------------------------------------------------------------------------
 
 def _box_table(side: dict) -> list[dict]:
@@ -178,6 +202,24 @@ def _render_game_detail(st: Any, source: DataHub, schedule: list[dict], game: di
     return told
 
 
+def series_history_line(games: list[dict], team: str) -> str:
+    """How often a series lead like this one has held, from the history source (off unless one is set)."""
+    from hoops_core import history
+
+    series = facts.playoff_series(games, team)
+    if not series or series[-1]["over"] or not history.available():
+        return ""
+    s = series[-1]
+    hi, lo = max(s["wins"], s["losses"]), min(s["wins"], s["losses"])
+    record = history.series_record(hi, lo) if hi != lo else None
+    if not record:
+        return ""
+    seen, held = record
+    leader = teams.nickname(team) if s["wins"] > s["losses"] else teams.nickname(s["opponent"])
+    return (f"History: teams leading a best-of-seven {hi}-{lo} went on to win {held} of {seen} such series in our "
+            f"history source. The {leader} lead this one.")
+
+
 # --- My Team Today ------------------------------------------------------------------------------------------
 
 def _load(source: DataHub) -> dict:
@@ -223,17 +265,31 @@ def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) ->
         _quarters(st, brief.game)
     for line in brief.lines:
         st.markdown(f"- {line.text}")
+    if (past := series_history_line(games, team)):
+        st.markdown(f"- {past}")
     if brief.keys:
         st.markdown("#### What wins games for them this season")
         for key in brief.keys:
             st.markdown(f"- {key}")
-    told = [brief.headline, *(line.text for line in brief.lines), *(f"This season: {k}" for k in brief.keys)]
+    profile_lines = team_report.lines(team_report.profile(games, team), teams.nickname(team)) if schedule.ok else []
+    if profile_lines:
+        with st.expander("Season profile", expanded=False):
+            for text in profile_lines:
+                st.markdown(f"- {text}")
+            st.caption("Counted from this season's finished games.")
+    told = [brief.headline, *(line.text for line in brief.lines), *(f"This season: {k}" for k in brief.keys),
+            *(f"This season: {x}" for x in profile_lines)]
+    chances = playoff_chances(schedule).get(team) if brief.mode not in ("offseason", "live") else None
+    if chances:
+        told.append(f"{wp.LABEL}: {playoff_odds.percent(chances['playoffs'])} chance the {teams.nickname(team)} make "
+                    f"the playoffs, {playoff_odds.percent(chances['top6'])} of finishing in the top six.")
+        st.markdown(f"- {told[-1]}")
     if brief.mode == "postgame" and brief.game:
         told += _render_game_detail(st, source, games, brief.game, team)
     if ai.available():
         told += _followed_lines(source, players)
     ai_block(st, f"Talk a {teams.TEAMS[team]['name']} fan through where things stand.", told, "ai_today", question=True)
-    if any(line.kind == briefing.ESTIMATE for line in brief.lines):
+    if chances or any(line.kind == briefing.ESTIMATE for line in brief.lines):
         st.caption(f"{wp.LABEL}: our own model, from this season's scoring margins, home court, score and clock. "
                    "It does not know about injuries and is not betting advice.")
     freshness(st, {"scores": board, "schedule": schedule, "standings": standings})
@@ -277,9 +333,39 @@ def _render_legacy_watch(st: Any, source: DataHub, team: str) -> None:
             st.markdown(f"- {c['text']}")
 
 
+POSTSEASON = ("play_in", "playoffs")
+
+
+def companion_open(source: DataHub) -> tuple[bool, dict | None]:
+    """(open, first postseason game if known). ``[basketball] live_season``: "all" (default, for development and
+    testing with regular-season games) or "playoffs" (the customer product: only the play-in and playoffs)."""
+    if setting("live_season", "all").lower() != "playoffs":
+        return True, None
+    d = _load(source)
+    games = d["schedule"].data or []
+    if season_phase(d["day"], games) in POSTSEASON:
+        return True, None
+    ahead = sorted((g for g in games if g["type"] in POSTSEASON and g["status"] == "scheduled" and g.get("tip_utc")),
+                   key=lambda g: g["tip_utc"])
+    return False, ahead[0] if ahead else None
+
+
+def render_closed(st: Any, first: dict | None) -> None:
+    st.subheader("The NBA Playoff Companion opens when the playoffs begin")
+    st.markdown("Pick your team and follow it through every playoff game: live scores and clock, a game feed, "
+                "momentum, win and comeback chances, series tracking and a companion you can ask about the game.")
+    if first:
+        st.markdown(f"First postseason game: {briefing.tip_text(first)}.")
+    st.markdown("During the regular season, **Fantasy Basketball** is open, and the **2026 playoffs archive** is here to explore.")
+
+
 def render_team_today(st: Any, source: DataHub) -> None:
     st.title(TODAY)
     recorded_banner(st, source)
+    is_open, first = companion_open(source)
+    if not is_open:
+        render_closed(st, first)
+        return
     profile = load_profile(st)
     _pick_team(st, profile)
 
@@ -344,12 +430,24 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
         st.markdown(f"- {line.text}")
     told = [brief.headline, *(line.text for line in brief.lines)]
     trail = source.trail(chosen)
+    feed = game_feed.events(trail, teams.nickname(game["home"]["tricode"]), teams.nickname(game["away"]["tricode"]))
+    if game["status"] == "live" and feed:
+        st.markdown("#### Game feed")
+        for item in feed[:8]:
+            st.markdown(f"- **{item['when']}** {item['text']}")
+        told += [f"{i['when']}: {i['text']}" for i in feed[:8]]
+        st.caption("From the scores seen while this game has been followed, a few times a minute, so some baskets "
+                   "between updates are not shown separately.")
     if game["status"] == "live" and len(trail) >= 4:
         _chance_chart(st, trail, facts.pregame_estimate(games, game)["expected_margin"],
                       game["home"]["tricode"] == side, side)
         st.caption("Drawn from the scores we have seen while someone was watching, so parts of the game can be missing.")
     if game["status"] == "final":
         told += _render_game_detail(st, source, games, game, side)
+    if game["status"] in ("live", "final"):
+        _ask_companion(st, chosen, live_chat.Context(
+            team=teams.nickname(side), headline=brief.headline, lines=[line.text for line in brief.lines], feed=feed,
+            series=[x for x in (series_history_line(games, side),) if x]))
     ai_block(st, f"Explain this game to a {teams.TEAMS[side]['name']} fan.", told, "ai_live", question=True)
     if any(line.kind == briefing.ESTIMATE for line in brief.lines):
         st.caption(f"{wp.LABEL}: our own model. It does not know about injuries and is not betting advice.")
@@ -359,9 +457,30 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
             st.markdown(f"- {_game_label(g, team)}")
 
 
+def _ask_companion(st: Any, game_id: str, ctx: live_chat.Context) -> None:
+    """Questions about this game, answered from the facts above. Answers update as the game moves."""
+    st.markdown(f"#### Ask your companion about the {ctx.team}")
+    pick = getattr(st, "pills", None)
+    quick = (pick("Quick questions", live_chat.QUICK, key=f"ask_quick_{game_id}") if pick else
+             st.radio("Quick questions", ["", *live_chat.QUICK], horizontal=True, key=f"ask_quick_{game_id}"))
+    typed = st.text_input("Or ask your own", key=f"ask_typed_{game_id}", max_chars=200,
+                          placeholder="For example: can they still win this?")
+    question = (typed or quick or "").strip()
+    if not question:
+        return
+    st.markdown(f"**{question}**")
+    for text in live_chat.answer(question, ctx):
+        st.markdown(f"- {text}")
+    st.caption("Answered from the facts on this page, and updated as the game goes on. Estimates are ours, not guarantees.")
+
+
 def render_live_center(st: Any, source: DataHub) -> None:
     st.title(LIVE)
     recorded_banner(st, source)
+    is_open, first = companion_open(source)
+    if not is_open:
+        render_closed(st, first)
+        return
     team = load_profile(st).team
 
     @st.fragment(run_every=LIVE_REFRESH_SECONDS)
@@ -377,7 +496,9 @@ def render_standings(st: Any, source: DataHub) -> None:
     st.title(STANDINGS)
     recorded_banner(st, source)
     team = load_profile(st).team
-    table = _load(source)["standings"]
+    loaded = _load(source)
+    table = loaded["standings"]
+    chances = playoff_chances(loaded["schedule"])
     if not table.ok:
         _unavailable(st, table, "the standings")
         return
@@ -392,9 +513,14 @@ def render_standings(st: Any, source: DataHub) -> None:
         st.dataframe([{"": "★" if r["tricode"] == team else "", "Seed": r["rank"],
                        "Team": teams.TEAMS[r["tricode"]]["name"], "W": r["wins"], "L": r["losses"],
                        "GB": f"{r['games_back']:g}" if r["games_back"] else "", "Last 10": r["last10"],
-                       "Streak": r["streak"], "Margin": r["point_diff"]}
+                       "Streak": r["streak"], "Margin": r["point_diff"],
+                       **({"Playoffs": playoff_odds.percent(chances[r["tricode"]]["playoffs"]),
+                           "Top 6": playoff_odds.percent(chances[r["tricode"]]["top6"]),
+                           "Title": playoff_odds.percent(chances[r["tricode"]]["title"])} if chances else {})}
                       for r in table.data if r["conference"] == conference], hide_index=True, width="stretch", height=562)
     st.caption("Seeds 1 to 6 go straight to the playoffs. Seeds 7 to 10 go to the play-in.")
+    if chances:
+        st.caption(ODDS_NOTE)
     if table.data[0].get("estimated_order"):
         st.caption("Worked out from game results. Tied teams can be in a different order in the official table.")
     freshness(st, {"standings": table})
@@ -408,6 +534,51 @@ def render_legacy(st: Any, source: DataHub) -> None:
     profile = load_profile(st)
     _pick_team(st, profile)
     render_franchise_climb(st, profile.team, provider=source)
+    render_history(st, profile.team)
+
+
+def _ranges(years: list[int]) -> str:
+    """[1960, 1961, 1975] -> '1960-61, 1961-62, 1975-76', shortened when long."""
+    from hoops_core.history import label
+
+    shown = [label(y) for y in years]
+    return ", ".join(shown) if len(shown) <= 6 else ", ".join(shown[:5]) + f" and {len(shown) - 5} more"
+
+
+def render_history(st: Any, team: str) -> None:
+    """Every season in the archive: record, margin and how the playoffs went."""
+    from hoops_core import history
+
+    if not history.available():
+        return
+    s = history.summary(team)
+    if not s:
+        return
+    st.markdown("### Franchise history")
+    nick = teams.nickname(team)
+    titles = s["titles"]
+    st.markdown(
+        f"- {s['seasons']} seasons in the archive, {s['first']} to {s['last']}: {s['wins']:,}-{s['losses']:,} in the regular season.\n"
+        f"- Playoffs in {s['playoff_years']} of the {s['playoff_known']} seasons whose playoff games the archive has.\n"
+        f"- {briefing.plural(len(titles), 'championship')}" + (f": {', '.join(titles)}." if titles else ".") + "\n"
+        f"- Best season: {s['best'].label}, {s['best'].wins}-{s['best'].losses}. "
+        f"Hardest: {s['worst'].label}, {s['worst'].wins}-{s['worst'].losses}.")
+    if len(s["names"]) > 1:
+        st.caption("Also played as " + ", ".join(n for n in s["names"] if n != teams.TEAMS[team]["name"]) + ".")
+    others = sorted(t for t in teams.TEAMS if t != team)
+    rival = st.selectbox("All-time head-to-head with", others, key=f"history_rival_{team}",
+                         format_func=lambda t: teams.TEAMS[t]["name"])
+    ours, theirs = history.head_to_head(team, rival)
+    if ours + theirs:
+        st.markdown(f"The {nick} are {ours}-{theirs} against the {teams.nickname(rival)} in the archive, playoffs included.")
+    with st.expander(f"All {s['seasons']} seasons", expanded=False):
+        st.dataframe([{"Season": x.label, "Team": x.name, "W": x.wins, "L": x.losses, "Margin": round(x.margin, 1),
+                       "Playoffs": "not in the archive" if x.playoffs == "missing" else x.playoffs}
+                      for x in reversed(history.franchise(team)) if x.complete], hide_index=True, width="stretch")
+    note = f"Worked out from {history.SOURCE}."
+    if s["missing"]:
+        note += f" Seasons not in it: {_ranges(s['missing'])}."
+    st.caption(note)
 
 
 def render_franchise_climb(st: Any, team_name: str, *, provider: DataHub | None = None) -> None:

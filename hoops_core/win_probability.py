@@ -11,6 +11,7 @@ import math
 
 HOME_EDGE = 2.0
 MARGIN_SD = 14.5
+LIVE_SD = 15.5  # during a game; checked by quarter on 424 games of 2026-27 (docs/2027/WIN_PROBABILITY.md)
 SHRINK_GAMES = 10
 REGULATION = 48 * 60
 LAST_SHOT = 12  # one possession can still swing the score, however little time shows
@@ -39,5 +40,6 @@ def home_win_probability(expected: float, *, lead: int = 0, seconds_left: float 
     if seconds_left <= 0:
         return 0.5 if lead == 0 else float(lead > 0)
     share = max(seconds_left, LAST_SHOT) / REGULATION
-    p = _phi((lead + expected * share) / (MARGIN_SD * math.sqrt(share)))
+    spread = MARGIN_SD if seconds_left >= REGULATION and lead == 0 else LIVE_SD
+    p = _phi((lead + expected * share) / (spread * math.sqrt(share)))
     return min(0.999, max(0.001, p))
