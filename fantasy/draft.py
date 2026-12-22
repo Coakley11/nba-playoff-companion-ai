@@ -16,6 +16,7 @@ from fantasy.strategy import BALANCED, STRATEGIES, plan_value
 from fantasy.valuation import team_profile
 
 WAITING, LIVE, PAUSED, COMPLETE = "waiting", "live", "paused", "complete"
+ARM_GRACE = 120.0  # an unseen first pick's clock starts anyway after this long, so an absent manager cannot stall
 MANUAL, QUEUE, AUTO = "manual", "queue", "auto"
 
 
@@ -68,17 +69,37 @@ def _touch(draft: dict) -> None:
     draft["revision"] += 1
 
 
-def start(draft: dict, now: float) -> None:
+def start(draft: dict, now: float, *, armed: bool = True) -> None:
+    """``armed=False`` (shared rooms): the first pick's clock waits until that manager's screen shows the draft
+    (``arm``), as in Baseball Explorer, so a slow first page load cannot cost anyone their pick."""
     if draft["status"] != WAITING:
         raise DraftError("This draft has already started.")
-    draft["status"], draft["deadline"] = LIVE, now + draft["settings"]["pick_seconds"]
+    draft["status"], draft["started_at"] = LIVE, now
+    draft["deadline"] = now + draft["settings"]["pick_seconds"] if armed else None
     _touch(draft)
+
+
+def arm(draft: dict, now: float) -> bool:
+    """Start a clock that is waiting. Returns False if there was nothing to start."""
+    if draft["status"] != LIVE or draft["deadline"] is not None:
+        return False
+    draft["deadline"] = now + draft["settings"]["pick_seconds"]
+    _touch(draft)
+    return True
+
+
+def should_arm(draft: dict, viewer_team: str | None, now: float) -> bool:
+    """The waiting clock starts for the manager on the clock, a computer team, or after the grace period."""
+    team = on_clock(draft) if draft["status"] == LIVE else None
+    return bool(team) and draft["deadline"] is None and (
+        team["auto"] or team["id"] == viewer_team or now - draft.get("started_at", now) >= ARM_GRACE)
 
 
 def pause(draft: dict, now: float) -> None:
     if draft["status"] != LIVE:
         raise DraftError("Only a running draft can be paused.")
-    draft["status"], draft["left"], draft["deadline"] = PAUSED, max(1.0, draft["deadline"] - now), None
+    left = draft["deadline"] - now if draft["deadline"] is not None else draft["settings"]["pick_seconds"]
+    draft["status"], draft["left"], draft["deadline"] = PAUSED, max(1.0, left), None
     _touch(draft)
 
 
@@ -133,7 +154,7 @@ def pick(draft: dict, team_id: str, player_id: str, number: int, now: float, sou
         raise DraftError("That pick has already been made.")
     if on_clock(draft)["id"] != team_id:
         raise DraftError("It is not this team's turn.")
-    if source == MANUAL and now > draft["deadline"]:
+    if source == MANUAL and draft["deadline"] is not None and now > draft["deadline"]:
         raise DraftError("Time ran out on this pick.")
     player = next((p for p in available(draft) if p["id"] == str(player_id)), None)
     if not player:
@@ -306,6 +327,10 @@ def advance(draft: dict, now: float, on_pick: Callable[[dict], None] | None = No
     made = []
     while draft["status"] == LIVE:
         team = on_clock(draft)
+        if draft["deadline"] is None:
+            if not (team["auto"] or now - draft.get("started_at", now) >= ARM_GRACE):
+                break  # waiting for this manager to see the board
+            arm(draft, now)
         if not team["auto"] and now <= draft["deadline"]:
             break
         pid, source = auto_choice(draft, team["id"])

@@ -80,12 +80,24 @@ def act(store: Store, league_id: str, change: Callable[[dict], Any]) -> tuple[di
     return doc, result
 
 
-def poll(store: Store, league_id: str, now: float) -> dict | None:
-    """What a screen shows. Whichever screen notices first makes any pick that is due."""
+def poll(store: Store, league_id: str, now: float, viewer_team: str | None = None) -> dict | None:
+    """What a screen shows. Whichever screen notices first makes any pick that is due, and the first pick's clock
+    starts when the manager on the clock sees the board (``viewer_team``)."""
     draft = load(store, league_id)
     if not draft or draft["status"] != dr.LIVE:
         return draft
-    if not dr.on_clock(draft)["auto"] and now <= draft["deadline"]:
+    if dr.should_arm(draft, viewer_team, now):
+        def start_clock(d: dict) -> None:
+            if not dr.arm(d, now):
+                raise _Unchanged
+
+        try:
+            draft = act(store, league_id, start_clock)[0]
+        except (_Unchanged, Conflict):
+            draft = load(store, league_id)
+        if not draft or draft["status"] != dr.LIVE:
+            return draft
+    if draft["deadline"] is None or (not dr.on_clock(draft)["auto"] and now <= draft["deadline"]):
         return draft
 
     def due(d: dict) -> None:

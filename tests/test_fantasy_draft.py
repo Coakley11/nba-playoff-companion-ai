@@ -190,3 +190,23 @@ def test_the_coach_says_when_a_player_will_not_last():
     assert first[0]["survival"] < 0.2 and "take him now" in " ".join(first[0]["reasons"]) or first[0]["survival"] < 0.3
     assert all(r["survival"] is not None for r in first) and dr.next_turn(draft, "t0") == 20
     assert set(dr.scarcity(draft)) == {"PG", "SG", "SF", "PF", "C"}
+
+
+def test_the_first_clock_waits_for_the_manager_on_the_clock():
+    """Baseball's lesson: a slow first page load must not cost anyone the first pick."""
+    pool = build_pool(provider().player_totals("2026-27").data, Settings())
+    fresh = dr.new_draft([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], pool, Settings())
+    dr.start(fresh, 0, armed=False)
+    assert dr.advance(fresh, 100) == [] and fresh["deadline"] is None  # nobody has seen it yet: no auto-pick
+    assert not dr.should_arm(fresh, "b", 100) and dr.should_arm(fresh, "a", 100)  # only the manager on the clock
+    assert dr.arm(fresh, 100) and fresh["deadline"] == 100 + fresh["settings"]["pick_seconds"]
+    assert not dr.arm(fresh, 101)  # once
+    late = dr.new_draft([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], pool, Settings())
+    dr.start(late, 0, armed=False)
+    assert dr.should_arm(late, None, dr.ARM_GRACE)  # an absent manager cannot stall the draft
+    dr.pick(late, "a", late["pool"][0]["id"], 1, 5)  # a manager may pick before the clock starts
+    assert late["deadline"] == 5 + late["settings"]["pick_seconds"]
+    paused = dr.new_draft([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], pool, Settings())
+    dr.start(paused, 0, armed=False)
+    dr.pause(paused, 10)
+    assert paused["left"] == paused["settings"]["pick_seconds"]

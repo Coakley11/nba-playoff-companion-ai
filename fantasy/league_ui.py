@@ -247,7 +247,7 @@ def _draft_room(s: Screen, g: dict) -> None:
 def _room(s: Screen, g: dict) -> None:
     st, boss, team = s.st, g["commissioner"] == s.visitor.id, g["members"][s.visitor.id]["team"]
     now = time.time()
-    draft = rooms.poll(s.store, g["id"], now)
+    draft = rooms.poll(s.store, g["id"], now, viewer_team=team)
     if not draft:
         st.error("The draft room could not be opened. The commissioner can close it and try again.")
         if boss and st.button("Close the draft room", key="room_close_broken"):
@@ -274,7 +274,7 @@ def _room(s: Screen, g: dict) -> None:
             return
         a, b = st.columns(2)
         if a.button("Start the draft", type="primary", key="room_start"):
-            _room_action(s, g["id"], lambda d: dr.start(d, time.time()))
+            _room_action(s, g["id"], lambda d: dr.start(d, time.time(), armed=False))
             _again(st)
         if b.button("Close the draft room", key="room_close"):
             s.do(g["id"], lambda d: lg.cancel_drafting(d, s.visitor.id), "The draft room is closed.")
@@ -285,8 +285,11 @@ def _room(s: Screen, g: dict) -> None:
     else:
         on, number = dr.on_clock(draft), len(draft["picks"]) + 1
         who = "you are on the clock" if on["id"] == team else f"{on['name']} on the clock"
+        left = dr.seconds_left(draft, now)
         st.metric(f"Round {(number - 1) // len(draft['teams']) + 1}, pick {number}: {who}",
-                  f"{int(dr.seconds_left(draft, now) or 0)}s")
+                  f"{int(left)}s" if left is not None else "starting")
+        if left is None:
+            st.caption(f"The clock starts when {plain(on['name'])} opens the draft, or in two minutes at most.")
     if boss:
         a, b, _ = st.columns([1, 1, 3])
         if draft["status"] == dr.LIVE and a.button("Pause", key="room_pause"):
