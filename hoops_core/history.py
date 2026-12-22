@@ -174,6 +174,8 @@ def series_record(leader: int, trailer: int) -> tuple[int, int] | None:
 
     None when the history has fewer than 20 such series. Only series that went to four wins count as best-of-seven.
     """
+    if not 0 <= trailer < leader < 4:
+        return None  # level, or already over
     seen = won = 0
     for x in data()["series"]:
         seq = x["sequence"]
