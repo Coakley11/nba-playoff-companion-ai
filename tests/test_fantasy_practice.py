@@ -54,3 +54,14 @@ def test_the_practice_provider_keeps_real_games_and_adds_invented_players(monkey
     base = DataHub(provider().games, None)
     hub = practice_mode.provider(base)
     assert hub.games is base.games and hub.offers("player_totals") and not base.offers("player_totals")
+
+
+def test_saved_practice_drafts_stay_marked():
+    from fantasy.ui import compact
+
+    draft = {"settings": {"scoring": "points"}, "teams": [{"id": "me", "name": "You"}],
+             "pool": [{"id": "practice-NYK-0", "name": "Tavi Underhill"}],
+             "picks": [{"number": 1, "team_id": "me", "player_id": "practice-NYK-0", "source": "manual"}]}
+    saved = compact(draft, "2026-12-21T23:00")
+    assert saved["practice"] and saved["picks"][0]["player_id"] == "practice-NYK-0"
+    assert practice_mode.is_practice(["practice-NYK-0"]) and not practice_mode.is_practice(["203507"])

@@ -189,6 +189,8 @@ def test_practice_mode_when_the_data_source_has_no_player_statistics(monkeypatch
     on = AppTest.from_string(code, default_timeout=60)
     on.run()
     assert not on.exception and "every player here is invented" in str([x.value for x in on.info])
+    shown = " ".join(str(x.value) for x in on.markdown)
+    assert "Every player here is invented (practice mode)" in shown and "real stats" not in shown
     on.button(key="mock_start").click().run()
     click_a_pick(on)
     assert on.session_state["fantasy_mock_draft"]["picks"][0]["player_id"].startswith("practice-")

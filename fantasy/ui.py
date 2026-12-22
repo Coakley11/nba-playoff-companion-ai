@@ -38,15 +38,23 @@ def _table_row(p: dict) -> dict:
 
 def compact(draft: dict, saved_at: str) -> dict:
     """What a finished draft needs to be shown again, without the whole player pool."""
+    from fantasy.practice_mode import is_practice
+
     names = {p["id"]: p for p in draft["pool"]}
     return {"saved_at": saved_at, "scoring": draft["settings"]["scoring"],
+            "practice": is_practice(p["player_id"] for p in draft["picks"]),
             "teams": [{"id": t["id"], "name": t["name"]} for t in draft["teams"]],
             "picks": [{"number": p["number"], "team_id": p["team_id"], "name": names[p["player_id"]]["name"],
-                       "source": p["source"]} for p in draft["picks"]]}
+                       "player_id": p["player_id"], "source": p["source"]} for p in draft["picks"]]}
 
 
 def _setup(st: Any, totals: list[dict]) -> None:
-    st.markdown("Practise against computer teams that draft from this season's real stats.")
+    from fantasy.practice_mode import is_practice
+
+    if is_practice(p["player_id"] for p in totals[:1]):
+        st.markdown("Practise against computer teams. Every player here is invented (practice mode).")
+    else:
+        st.markdown("Practise against computer teams that draft from this season's real stats.")
     a, b, c, d = st.columns(4)
     teams = a.selectbox("Teams", (8, 10, 12), index=1, key="mock_teams")
     scoring = b.selectbox("Scoring", list(SCORING), format_func=SCORING.get, key="mock_scoring")
@@ -163,7 +171,10 @@ def _finish(st: Any, draft: dict) -> None:
     table = sorted(({"id": t["id"], "Team": t["name"], "Lineup value": lineup_value(dr.roster(draft, t["id"]), settings)}
                     for t in draft["teams"]), key=lambda r: -r["Lineup value"])
     place = next(i for i, r in enumerate(table, 1) if r["id"] == ME)
-    st.success(f"Draft complete and saved. Your starting lineup ranks {place} of {len(table)} by this season's stats.")
+    from fantasy.practice_mode import is_practice
+
+    basis = "the practice players' invented stats" if is_practice(p["player_id"] for p in draft["picks"]) else "this season's stats"
+    st.success(f"Draft complete and saved. Your starting lineup ranks {place} of {len(table)} by {basis}.")
     if settings.scoring == CATEGORIES:
         profile = team_profile(dr.roster(draft, ME), settings.categories)
         order = sorted(profile, key=profile.get, reverse=True)
@@ -180,9 +191,17 @@ def _saved(st: Any) -> None:
     if not saved:
         st.caption("Finished mock drafts are saved here.")
         return
+    from fantasy.practice_mode import LABEL, is_practice
+
+    def practice(i: int) -> bool:
+        return bool(saved[i].get("practice")) or is_practice(p.get("player_id", "") for p in saved[i]["picks"])
+
     i = st.selectbox("Saved draft", range(len(saved)), key="mock_saved_pick",
                      format_func=lambda i: f"{saved[i]['saved_at'][:10]}, {len(saved[i]['teams'])} teams, "
-                                           f"{SCORING.get(saved[i]['scoring'], saved[i]['scoring'])}")
+                                           f"{SCORING.get(saved[i]['scoring'], saved[i]['scoring'])}"
+                                           + (" (practice)" if practice(i) else ""))
+    if practice(i):
+        st.info(LABEL)
     teams = {t["id"]: t["name"] for t in saved[i]["teams"]}
     st.dataframe([{"Pick": p["number"], "Team": teams[p["team_id"]], "Player": p["name"]} for p in saved[i]["picks"]],
                  hide_index=True, width="stretch")
@@ -247,7 +266,10 @@ def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
         for text in said[1]:
             st.markdown(f"- {text}")
         ai_block(st, "Answer this fantasy basketball question for the manager.", said[1], "ai_ami")
-    st.caption("AMI works from this season's statistics and your rosters. It does not know about injuries.")
+    from fantasy.practice_mode import is_practice
+
+    basis = "the practice players' invented statistics" if is_practice(p["player_id"] for p in totals[:1]) else "this season's statistics"
+    st.caption(f"AMI works from {basis} and your rosters. It does not know about injuries.")
 
 
 def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
