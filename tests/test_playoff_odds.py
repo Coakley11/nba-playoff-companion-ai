@@ -50,8 +50,13 @@ def test_a_late_season_leader_is_near_certain_but_not_called_certain():
     odds = po.simulate(left, sims=500)
     best = max(odds.values(), key=lambda v: v["playoffs"])
     assert best["playoffs"] == 1.0 and po.percent(best["playoffs"]) == "over 99%"
+    # Teams between 5% and 95% a week before the end. In the three play-in seasons of the 17-season back-test
+    # (docs/2027/PLAYOFF_ODDS.md) the count was 8, 9 and 11; across all 16 usable seasons its standard deviation was
+    # 2.9. The play-in keeps four teams a conference uncertain to the end, so the count is higher than before 2020-21
+    # (0 to 7). Allowed: the play-in range widened by about one standard deviation each way. Below 5 would mean the
+    # model has become overconfident; above 14, that it has stopped learning from the standings.
     in_doubt = sum(1 for v in odds.values() if 0.05 < v["playoffs"] < 0.95)
-    assert in_doubt <= 12  # a week left: most teams are settled; the play-in race keeps a few open
+    assert 5 <= in_doubt <= 14
 
 
 def test_comeback_rates_are_counted_from_this_seasons_quarter_scores():
