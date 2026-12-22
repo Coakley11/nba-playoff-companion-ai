@@ -210,8 +210,6 @@ def render(st: Any, source: DataHub, totals: list[dict]) -> bool:
     from fantasy.league_ui import _bring_up_to_date, _league, _show_note
 
     from fantasy import look
-
-    look.styles(st)
     look.section(st, "league", "🏟️", "Practice season",
                  "Your mock-draft team against the computer teams, through a full season and playoffs.")
     _show_note(st)

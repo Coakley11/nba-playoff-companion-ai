@@ -65,3 +65,41 @@ def evaluate(mine: list[dict], theirs: list[dict], give: list[str], get: list[st
         else "Hurts your lineup" if me < -close
         else "About even for your lineup")
     return result
+
+
+def trade_ideas(mine: list[dict], others: dict[str, list[dict]], settings: Settings, limit: int = 5) -> list[dict]:
+    """Baseball's trade ideas: one-for-one trades that clearly help your best lineup, with each league team.
+
+    Only players of similar standing are paired (nobody gives a star for a bench player), and every idea keeps both
+    rosters legal. ``their_gain`` says what the trade does for the other team: an idea that also helps them by a
+    clear margin is one a computer team would accept, and is marked ``fair``. Fair ideas come first.
+    Returns [{team, give, get, my_gain, their_gain, fair, why}], at most ``limit``, at most two per team.
+    """
+    close = 0.5 if settings.scoring == CATEGORIES else 1.5
+    slots, mine_now = list(settings.slots), lineup_value(mine, settings)
+    profile = team_profile(mine, settings.categories) if settings.scoring == CATEGORIES and mine else {}
+    weak = sorted(profile, key=profile.get)[:3]
+    found = []
+    for team, theirs in others.items():
+        theirs_now, per_team = lineup_value(theirs, settings), []
+        for give in mine:
+            for get in theirs:
+                if abs(give["value"] - get["value"]) > 3 * close:
+                    continue
+                my_after = [p for p in mine if p is not give] + [get]
+                their_after = [p for p in theirs if p is not get] + [give]
+                if not (roster_fits(my_after, slots) and roster_fits(their_after, slots)):
+                    continue
+                my_gain = round(lineup_value(my_after, settings) - mine_now, 2)
+                if my_gain <= close:
+                    continue
+                their_gain = round(lineup_value(their_after, settings) - theirs_now, 2)
+                helps = [c for c in weak if get.get("z", {}).get(c, 0) - give.get("z", {}).get(c, 0) > 0.5]
+                why = (f"Helps where you are thin: {', '.join(helps)}." if helps else
+                       f"{get['name']} fits your starting lineup better than {give['name']}.")
+                per_team.append({"team": team, "give": give, "get": get, "my_gain": my_gain,
+                                 "their_gain": their_gain, "fair": their_gain > close, "why": why})
+        per_team.sort(key=lambda r: (not r["fair"], -(r["my_gain"] + min(r["their_gain"], r["my_gain"]))))
+        found += per_team[:2]
+    found.sort(key=lambda r: (not r["fair"], -r["my_gain"]))
+    return found[:limit]
