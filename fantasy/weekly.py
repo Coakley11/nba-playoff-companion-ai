@@ -33,6 +33,14 @@ def outlook(player: dict, games: int, settings: Settings) -> dict:
     return out
 
 
+def best_lineup(players: list[dict], slots: list[str], games: Counter, settings: Settings) -> list[str]:
+    """Starter ids that make the most expected value over the week: value times expected games, matched to slots."""
+    from fantasy.lineup import assign
+
+    worth = {p["id"]: outlook(p, games.get(p["team"], 0), settings)["week_value"] for p in players}
+    return [p["id"] for p in assign(players, slots, value=lambda p: worth[p["id"]]).values()]
+
+
 def best_pickups(pool: list[dict], taken: set[str], games: Counter, settings: Settings, limit: int = 10) -> list[dict]:
     """Free agents with the most expected value over the week."""
     rows = []

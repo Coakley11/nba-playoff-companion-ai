@@ -430,14 +430,21 @@ def _my_team(s: Screen, g: dict) -> None:
     roster = g["rosters"][team]
     now_starting = season.starters(g, team, players)
     spots = len(season.starter_slots(Settings.from_state(g["settings"])))
+    week, start, end, games = s.next_week(g)
+    settings = Settings.from_state(g["settings"])
+    suggested = weekly.best_lineup([players[p] for p in roster if p in players], season.starter_slots(settings),
+                                   games, settings) if games else []
     chosen = st.multiselect(f"Starters for next week ({spots} spots)", roster, default=now_starting,
                             format_func=lambda p: _name(players, p), key=f"lineup_{g['id']}_{g['revision']}")
-    if st.button("Save lineup", key="lineup_save"):
+    a, b = st.columns(2)
+    if a.button("Save lineup", key="lineup_save"):
         s.do(g["id"], lambda d: season.set_lineup(d, s.visitor.id, chosen, players), "Lineup saved.")
         st.rerun()
+    if suggested and set(suggested) != set(now_starting) and b.button(f"Use my best lineup for week {week}", key="lineup_best"):
+        s.do(g["id"], lambda d: season.set_lineup(d, s.visitor.id, suggested, players),
+             f"Lineup set for week {week}: the most expected value from the games each team plays.")
+        st.rerun()
     st.caption("Lineups lock on Monday. Empty spots are filled with your best eligible bench players.")
-    settings = Settings.from_state(g["settings"])
-    week, start, end, games = s.next_week(g)
 
     def row(p: str) -> dict:
         out = {"Player": _name(players, p), "Starting": "Yes" if p in now_starting else "",

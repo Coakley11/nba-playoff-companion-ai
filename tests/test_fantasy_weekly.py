@@ -36,3 +36,25 @@ def test_category_leagues_get_games_but_no_point_projection():
     p = {"id": "a", "name": "A", "team": "NYK", "value": 2.5, "points": 30.0, "availability": 0.8}
     o = weekly.outlook(p, 3, Settings(scoring=CATEGORIES))
     assert "projected_points" not in o and o["expected_games"] == 2.4 and o["week_value"] == 6.0
+
+
+def test_the_best_weekly_lineup_counts_games_and_respects_positions():
+    from fantasy.rules import Settings
+
+    def p(pid, team, value, pos):
+        return {"id": pid, "name": pid, "team": team, "value": value, "points": value, "availability": 1.0, "positions": pos}
+
+    roster = [p("star", "NYK", 40, ["PG"]), p("busy", "BOS", 30, ["SG"]), p("busy_pg", "BOS", 31, ["PG"]),
+              p("big", "NYK", 25, ["C"])]
+    games = Counter({"NYK": 2, "BOS": 4})
+    best = weekly.best_lineup(roster, ["PG", "C"], games, Settings(scoring=POINTS))
+    assert set(best) == {"busy_pg", "big"}  # 31 x 4 beats 40 x 2 at point guard; only one center
+    assert weekly.best_lineup(roster, ["PG", "SG", "C"], games, Settings(scoring=POINTS))
+
+
+def test_search_ignores_accents_and_case():
+    from fantasy.widgets import matching
+
+    pool = [{"id": "1", "name": "Nikola Jokić", "team": "DEN", "positions": ["C"]},
+            {"id": "2", "name": "Luka Dončić", "team": "LAL", "positions": ["PG"]}]
+    assert [x["id"] for x in matching(pool, "jokic")] == ["1"] and [x["id"] for x in matching(pool, "DONCIC")] == ["2"]
