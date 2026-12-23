@@ -19,7 +19,7 @@ from fantasy.valuation import team_profile
 LABELS = {"PTS": "points", "REB": "rebounds", "AST": "assists", "STL": "steals", "BLK": "blocks", "FG3M": "threes",
           "FG_PCT": "FG%", "FT_PCT": "FT%", "TOV": "turnovers"}
 EXAMPLES = ("Who should I draft?", "What are my weak categories?", "Compare two players by name",
-            "Who should I pick up?", "Should I trade one player for another?")
+            "Who should I pick up?", "Should I trade one player for another?", "Which draft strategy works best?")
 
 
 @dataclass
@@ -30,6 +30,30 @@ class Context:
     rosters: dict[str, list[dict]] = field(default_factory=dict)  # other teams, by name
     draft: dict | None = None
     team_id: str = ""
+    lab: dict | None = None  # your last strategy lab result (simulated)
+    plans: dict = field(default_factory=dict)  # your saved strategies
+    preferred: str = ""  # the strategy your next mock draft uses
+
+
+def _strategy_answer(ctx: Context) -> list[str]:
+    """From your own strategy lab runs and saved strategies. Simulated results are always called simulated."""
+    from fantasy.strategy import name_of
+    from fantasy.strategy_lab import why
+
+    out = []
+    if ctx.preferred:
+        out.append(f"Your next mock draft uses: {name_of(ctx.preferred, ctx.plans)}.")
+    rows = (ctx.lab or {}).get("rows") or []
+    if not rows:
+        return out + ["You have not run the strategy lab yet. Open Draft strategy and run it to compare strategies "
+                      "over simulated seasons."]
+    best = min(rows, key=lambda r: (r["finish"], -r["titles"]))
+    margin = f" ± {best['margin']:g}" if best.get("margin") is not None else ""
+    out.append(f"In your last strategy lab run ({ctx.lab['seasons']} simulated seasons), {best['name']} did best: "
+               f"average place {best['finish']:g}{margin} of {ctx.lab['teams']}, playoffs {best['playoffs']:.0%}.")
+    out.append(f"Why: {why(best, rows)}")
+    out.append("These are simulated seasons from per-game averages: a guide to how strategies compare, not a promise.")
+    return out
 
 
 def _plain(text: str) -> str:
@@ -83,6 +107,9 @@ def _compare(a: dict, b: dict, ctx: Context) -> list[str]:
 def answer(question: str, ctx: Context) -> list[str]:
     q, named = _plain(question), find_players(question, ctx.pool)
     mine_ids = {p["id"] for p in ctx.mine}
+
+    if re.search(r"\b(strateg\w*|lab|punt\w*)\b", q):
+        return _strategy_answer(ctx)
 
     if re.search(r"\btrade\b", q):
         give = [p for p in named if p["id"] in mine_ids]

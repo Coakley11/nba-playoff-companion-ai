@@ -8,13 +8,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 from companion.ui import recorded_banner
+from hoops_core.activity import milestone
 from fantasy import ami, auction, auction_ui, backend, draft_review, player_cards
 from fantasy import draft as dr
 from fantasy.rules import CATEGORIES, DEFAULT_SLOTS, POINTS, Settings
 from fantasy.strategy import STRATEGIES, choices, name_of, resolve
 from fantasy.trades import evaluate, lineup_value
 from fantasy.valuation import build_pool, team_profile
-from fantasy.widgets import choose_anyone, edit_queue
+from fantasy.widgets import auto_choices, choose_anyone, edit_queue
 from hoops_core.provider import DataHub, default_provider
 from hoops_core.season import eastern_today, season_for
 
@@ -165,6 +166,9 @@ def _setup_form(st: Any, totals: list[dict]) -> None:
             dr.set_strategy(draft, ME, plan)
         (auction.start if kind == "auction" else dr.start)(draft, time.time())
         st.session_state[DRAFT] = draft
+        milestone(st, "fantasy", "mock_started", f"Started a {kind} mock draft ({teams} teams)",
+                  once=str(id(draft)), metrics={"draft_type": kind, "teams": int(teams), "scoring": scoring,
+                                                "custom": plan not in STRATEGIES}, resume="mock")
         st.rerun()
 
 
@@ -179,6 +183,7 @@ def _recover(st: Any, totals: list[dict]) -> None:
                     f"{len(waiting['picks'])} of {total} picks made. It reopens paused.")
         if st.button("Continue that draft", type="primary", key="mock_recover"):
             try:
+                milestone(st, "fantasy", "mock_continued", "Continued an unfinished mock draft", resume="mock")
                 st.session_state[DRAFT] = resume_saved(waiting, totals)
             except dr.DraftError as exc:
                 st.error(str(exc))
@@ -310,6 +315,11 @@ def _live(st: Any, draft: dict, source: DataHub | None = None) -> None:
         if queue != draft["queues"][ME]:
             dr.set_queue(draft, ME, queue)
             st.rerun()
+        mode, pref = auto_choices(st, draft, ME, "mock")
+        if mode != draft.get("queue_modes", {}).get(ME, "fixed") or pref != draft.get("auto_prefs", {}).get(ME, "coach"):
+            dr.set_queue_mode(draft, ME, mode)
+            dr.set_auto_pref(draft, ME, pref)
+            st.rerun()
     _boards(st, draft)
 
 
@@ -357,6 +367,9 @@ def _finish(st: Any, draft: dict, source: DataHub | None = None) -> None:
 
     basis = "the practice players' invented stats" if is_practice(p["player_id"] for p in draft["picks"]) else "this season's stats"
     st.success(f"Draft complete and saved. Your starting lineup ranks {place} of {len(table)} by {basis}.")
+    milestone(st, "fantasy", "mock_completed", f"Finished a mock draft: lineup ranks {place} of {len(table)}",
+              once=draft.get("save_id"), metrics={"place": place, "teams": len(table),
+                                                  "draft_type": settings.draft_type}, resume="saved")
     if settings.scoring == CATEGORIES:
         profile = team_profile(dr.roster(draft, ME), settings.categories)
         order = sorted(profile, key=profile.get, reverse=True)
@@ -485,6 +498,7 @@ def _saved(st: Any, totals: list[dict], source: DataHub | None = None) -> None:
         st.markdown(f"**Unfinished:** {len(saved[i]['picks'])} of {total} picks made.")
         if st.button("Continue this draft", type="primary", key="mock_saved_continue"):
             try:
+                milestone(st, "fantasy", "mock_continued", "Continued an unfinished mock draft", resume="mock")
                 st.session_state[DRAFT] = resume_saved(saved[i], totals)
             except dr.DraftError as exc:
                 st.error(str(exc))
@@ -566,6 +580,8 @@ def _trade(st: Any) -> None:
     from fantasy import look
 
     r = evaluate(mine, theirs, give, get, settings)
+    milestone(st, "fantasy", "trade_analyzed", "Analyzed a trade in the Trade Analyzer", once=str(draft.get("save_id")),
+              metrics={"count": len(give) + len(get)}, resume="trade")
     names = {p["id"]: p["name"] for p in mine + theirs}
     tone = "good" if r["my_change"] > 0 else "warn"
     look.answer_card(st, "Trade verdict", r["verdict"],
@@ -620,12 +636,19 @@ def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
             rules, list(by_id.values()), roster_of(ME), {t["name"]: roster_of(t["id"]) for t in active["teams"]
                                                        if t["id"] != ME})
     contexts["All players"] = ami.Context(Settings(), build_pool(totals, Settings()))
+    from fantasy import strategy_ui
+
+    for c in contexts.values():  # your own strategies and lab results, for strategy questions
+        c.lab, c.plans, c.preferred = st.session_state.get(strategy_ui.RESULT), strategy_ui.saved(st), \
+            strategy_ui.preferred(st)
     where = st.selectbox("About", list(contexts), key="ami_where")
     with st.form("ami_form"):
         question = st.text_input("Ask AMI", placeholder=ami.EXAMPLES[0], max_chars=300)
         sent = st.form_submit_button("Ask")
     if sent and question.strip():
         st.session_state["ami_said"] = (question, ami.answer(question, contexts[where]))
+        milestone(st, "fantasy", "ami_question", "Asked AMI about fantasy basketball",
+                  once=f"{len(st.session_state.get('_hoops_milestones', []))}", resume="ami")  # never the question
     if said := st.session_state.get("ami_said"):
         answer = list(said[1])
         if answer:

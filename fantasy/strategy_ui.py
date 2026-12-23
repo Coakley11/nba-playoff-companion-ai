@@ -12,6 +12,7 @@ from fantasy import look
 from fantasy import strategy as sg
 from fantasy import strategy_lab as lab
 from fantasy.rules import CATEGORIES, POINTS, Settings
+from hoops_core.activity import milestone
 
 SAVED = "fantasy_strategies"
 PREFERRED = "fantasy_preferred_strategy"
@@ -128,6 +129,8 @@ def _editor(st: Any) -> None:
             _store(st, plans)
             st.session_state.pop("plan_editing", None)
             st.success(f"Saved: {plan['name']}.")
+            milestone(st, "fantasy", "strategy_saved", "Saved a draft strategy", once=key + str(len(plans)),
+                      metrics={"custom": True, "count": len(plans)}, resume="strategy")  # never its contents
             st.rerun()
         if old and st.button("Stop editing", key="plan_edit_cancel"):
             st.session_state.pop("plan_editing", None)
@@ -161,6 +164,10 @@ def _lab(st: Any, totals: list[dict], go: Any) -> None:
                                  progress=lambda f: bar.progress(f, text="Drafting and playing simulated seasons…"))
             bar.empty()
             st.session_state[RESULT] = {**result, "mine": plans}
+            milestone(st, "fantasy", "lab_run", f"Ran the strategy lab: {result['seasons']} simulated seasons",
+                      once=str(id(result)), metrics={"seasons": result["seasons"], "strategies": len(picked),
+                                                     "formats": len(scorings), "kinds": len(kinds), "simulated": True,
+                                                     "teams": teams}, resume="strategy")
     _results(st, go)
 
 

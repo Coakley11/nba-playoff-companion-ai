@@ -20,6 +20,7 @@ from fantasy.strategy import STRATEGIES, choices
 from fantasy.trades import evaluate
 from fantasy.valuation import build_pool
 from fantasy.widgets import choose_anyone, edit_queue
+from hoops_core.activity import milestone
 from hoops_core.provider import DataHub
 from hoops_core.season import eastern_today, season_for
 
@@ -187,6 +188,8 @@ def _create(s: Screen) -> None:
         return
     s.st.session_state.pop(CURRENT, None)
     s.st.session_state[NOTE] = ("success", f"{doc['name']} is ready. Invite managers with code {doc['code']}.")
+    milestone(s.st, "fantasy", "league_created", f"Created a {size}-team fantasy league", once=doc["id"],
+              metrics={"size": int(size), "scoring": mode, "draft_type": kind, "role": "commissioner"}, resume="leagues")
     s.st.rerun()
 
 
@@ -205,6 +208,8 @@ def _join(s: Screen) -> None:
         return
     if s.do(found["id"], lambda d: lg.join(d, s.visitor.id, s.visitor.name, team, code, time.time()),
             f"You are in {found['name']}."):
+        milestone(s.st, "fantasy", "league_joined", "Joined a fantasy league", once=found["id"],
+                  metrics={"role": "manager"}, resume="leagues")
         s.st.session_state.pop(CURRENT, None)
     s.st.rerun()
 
@@ -298,27 +303,88 @@ def _again(st: Any) -> None:
 
 
 def _draft_room(s: Screen, g: dict) -> None:
-    """The room refreshes by itself every two seconds, without redrawing the rest of the page."""
-    @s.st.fragment(run_every=2)
-    def room() -> None:
-        _room(s, g)
+    """Every second a small watcher redraws the clock and checks the room. The rest of the room (coach, menus,
+    queue, chat) is drawn again only when something changes: a pick, a pause, a message, someone arriving or
+    leaving. So between picks no control is being redrawn under a finger, and a tap is never lost."""
+    st, team, seen = s.st, g["members"][s.visitor.id]["team"], f"room_mark_{g['id']}"
+    look.section(st, "draft", "📡", f"{g['name']} draft", "Live draft room: every manager sees each pick as it happens.")
 
-    room()
+    @st.fragment(run_every=1)
+    def watch() -> None:
+        now = time.time()
+        draft = rooms.poll(s.store, g["id"], now, viewer_team=team)
+        rooms.check_in(s.store, g["id"], team, now)
+        mark = room_mark(draft, s.store.load("league", g["id"]) or g, rooms.present(s.store, g["id"], now))
+        if st.session_state.get(seen) != mark:
+            st.session_state[seen] = mark
+            if _alone():
+                st.rerun()  # something changed while only the watcher was running: draw the whole room once
+        if draft:
+            _room_clock(s, draft, team, now)
+
+    watch()
+    milestone(st, "fantasy", "live_draft_joined", "Joined a live draft room", once=g["id"],
+              metrics={"size": len(g["teams"])}, resume="leagues")
+    _room(s, g)
+
+
+def _alone() -> bool:
+    """True when this run redraws only a fragment (the watcher), not the whole page."""
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+        ctx = get_script_run_ctx()
+        if ctx is None or not hasattr(ctx, "fragment_ids_this_run"):
+            return True  # cannot tell: redraw (an extra redraw is harmless; a missed pick is not)
+        return bool(ctx.fragment_ids_this_run)
+    except Exception:
+        return True
+
+
+def room_mark(draft: dict | None, league: dict, here: set[str]) -> tuple:
+    """What the room's controls depend on. When it changes, the room is drawn again."""
+    if not draft:
+        return ("none", league.get("status"))
+    return (draft["status"], draft.get("revision"), len(draft["picks"]), league.get("status"),
+            len(league.get("messages", [])), tuple(sorted(here)))
+
+
+def _room_clock(s: Screen, draft: dict, team: str, now: float) -> None:
+    """The parts of the room that change every second: the countdown, the pick clock, the auction lot."""
+    st = s.st
+    if draft["status"] == dr.WAITING:
+        left = dr.countdown_left(draft, now)
+        if left is not None:
+            look.clock(st, "The draft starts in", f"{int(left + 0.99)}s", "Every manager's screen counts down together.")
+    elif au.is_auction(draft):
+        if draft["status"] != dr.COMPLETE:
+            auction_ui.status(st, draft, team, now)
+    elif draft["status"] == dr.PAUSED:
+        look.clock(st, "Draft paused", f"{int(draft['left'])}s", "Seconds left on the clock when the draft resumes.")
+    elif draft["status"] == dr.LIVE:
+        on, number = dr.on_clock(draft), len(draft["picks"]) + 1
+        who = "you are on the clock" if on["id"] == team else f"{on['name']} on the clock"
+        left = dr.seconds_left(draft, now)
+        look.clock(st, f"Round {(number - 1) // len(draft['teams']) + 1}, pick {number}: {who}",
+                   f"{int(left)}s" if left is not None else "starting", status_strip(draft, team),
+                   urgent=on["id"] == team and left is not None and left <= 10)
+        if left is None:
+            st.caption(f"The clock starts when {plain(on['name'])} opens the draft, or in two minutes at most.")
 
 
 def _room(s: Screen, g: dict) -> None:
     st, boss, team = s.st, g["commissioner"] == s.visitor.id, g["members"][s.visitor.id]["team"]
     now = time.time()
-    draft = rooms.poll(s.store, g["id"], now, viewer_team=team)
-    rooms.check_in(s.store, g["id"], team, now)
+    draft = rooms.load(s.store, g["id"])  # the watcher above has already brought it up to date
     if not draft:
         st.error("The draft room could not be opened. The commissioner can close it and try again.")
         if boss and st.button("Close the draft room", key="room_close_broken"):
             s.do(g["id"], lambda d: lg.cancel_drafting(d, s.visitor.id))
             st.rerun()
         return
-    look.section(st, "draft", "📡", f"{g['name']} draft", "Live draft room: every manager sees each pick as it happens.")
     if draft["status"] == dr.COMPLETE:
+        milestone(st, "fantasy", "live_draft_completed", "Finished a live league draft", once=g["id"],
+                  metrics={"picks": len(draft["picks"])}, resume="leagues")
         _maybe_finish(s, g)
         league = s.store.load("league", g["id"])
         if league and league["status"] != lg.DRAFTING:
@@ -333,8 +399,6 @@ def _room(s: Screen, g: dict) -> None:
             st.rerun()  # the commissioner closed the room
         _who_is_here(s, g, draft, now)
         left = dr.countdown_left(draft, now)
-        if left is not None:
-            look.clock(st, "The draft starts in", f"{int(left + 0.99)}s", "Every manager's screen counts down together.")
         if not boss:
             if left is None:
                 st.caption("Waiting for the commissioner to start.")
@@ -360,19 +424,9 @@ def _room(s: Screen, g: dict) -> None:
         _auction_room(s, g, draft, team, boss, now)
         return
     if draft["status"] == dr.PAUSED:
-        look.clock(st, "Draft paused", f"{int(draft['left'])}s", "Seconds left on the clock when the draft resumes.")
         _who_is_here(s, g, draft, now)
         if not boss:
             st.caption("The commissioner resumes the draft when every manager is back.")
-    else:
-        on, number = dr.on_clock(draft), len(draft["picks"]) + 1
-        who = "you are on the clock" if on["id"] == team else f"{on['name']} on the clock"
-        left = dr.seconds_left(draft, now)
-        look.clock(st, f"Round {(number - 1) // len(draft['teams']) + 1}, pick {number}: {who}",
-                   f"{int(left)}s" if left is not None else "starting", status_strip(draft, team),
-                   urgent=on["id"] == team and left is not None and left <= 10)
-        if left is None:
-            st.caption(f"The clock starts when {plain(on['name'])} opens the draft, or in two minutes at most.")
     if boss:
         a, b, _ = st.columns([1, 1, 3])
         if draft["status"] == dr.LIVE and a.button("Pause", key="room_pause"):
@@ -390,8 +444,7 @@ def _room(s: Screen, g: dict) -> None:
 
 
 def _auction_room(s: Screen, g: dict, draft: dict, team: str, boss: bool, now: float) -> None:
-    st = s.st
-    auction_ui.status(st, draft, team, now)
+    st = s.st  # the lot and its clock are drawn by the watcher in _draft_room
     if draft["deadline"] is None and draft["status"] == dr.LIVE and not draft["lot"]:
         up = au.nominator(draft)
         st.caption(f"The clock starts when {plain(up['name'])} opens the draft, or in two minutes at most.")
@@ -505,6 +558,12 @@ def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
     if queue != [q for q in draft["queues"][team] if q in {p["id"] for p in free}]:
         _room_action(s, g["id"], lambda d: dr.set_queue(d, team, queue))
         _again(st)
+    from fantasy.widgets import auto_choices
+
+    mode, pref = auto_choices(st, draft, team, "room")
+    if mode != draft.get("queue_modes", {}).get(team, "fixed") or pref != draft.get("auto_prefs", {}).get(team, "coach"):
+        _room_action(s, g["id"], lambda d: (dr.set_queue_mode(d, team, mode), dr.set_auto_pref(d, team, pref)))
+        _again(st)
 
 
 def _boards(s: Screen, draft: dict, team: str) -> None:
@@ -555,11 +614,33 @@ def _season(s: Screen, g: dict) -> None:
     if not s.source.offers("player_games"):
         st.warning("The current data source has no player game statistics, so weeks cannot be scored yet.")
     _summary(s, g)
+    _trade_alerts(s, g)
     tabs = st.tabs(["Matchup", "My team", "Free agents", "Trades", "Standings", "Talk", "News", "League"])
     for tab, draw in zip(tabs, (_matchup, _my_team, _free_agents, _trades, _table, _talk, _news,
                                 league_admin.settings_panel)):
         with tab:
             draw(s, g)
+
+
+def _trade_alerts(s: Screen, g: dict) -> None:
+    """Offers waiting for your answer, at the top of the league (Baseball's trade alerts). A new one also pops up
+    once, and the commissioner hears about trades waiting for review."""
+    st, team = s.st, g["members"][s.visitor.id]["team"]
+    waiting = [t for t in g["trades"] if t["status"] == "open" and t["to"] == team and s.now() <= lg.expires_at(t)]
+    review = [t for t in g["trades"] if t["status"] == "review" and g["commissioner"] == s.visitor.id]
+    seen = set(st.session_state.get(f"tr_seen_{g['id']}", []))
+    for t in waiting:
+        if t["id"] not in seen:
+            st.toast(f"New trade offer from {plain(g['teams'][t['from']]['name'])}.", icon="🔔")
+    st.session_state[f"tr_seen_{g['id']}"] = sorted(seen | {t["id"] for t in waiting})
+    if waiting:
+        soonest = min(lg.expires_at(t) for t in waiting) - s.now()
+        look.answer_card(st, "🔔 Trade offers",
+                         f"You have {len(waiting)} trade offer{'s' if len(waiting) != 1 else ''} waiting for your answer.",
+                         f"Open Trades to accept, decline or counter. The first one closes in {_left(soonest)}.", "warn")
+    if review:
+        look.answer_card(st, "🛡️ Commissioner", f"{len(review)} agreed trade{'s' if len(review) != 1 else ''} "
+                         "waiting for your review.", "Open Trades to approve or veto.", "warn")
 
 
 def _matchup(s: Screen, g: dict) -> None:
@@ -645,12 +726,16 @@ def _my_team(s: Screen, g: dict) -> None:
     if better and b.button(f"Use my best lineup for week {week}", key="lineup_best", type="primary"):
         s.do(g["id"], lambda d: season.set_lineup(d, s.visitor.id, suggested, players),
              f"Lineup set for week {week}: the most expected value from the games each team plays.")
+        milestone(st, "fantasy", "lineup_set", f"Set the best lineup for week {week}", once=f"{g['id']}:{week}",
+                  metrics={"week": int(week)}, resume="leagues")
         st.rerun()
     with st.expander("Choose your starters"):
         chosen = st.multiselect(f"Starters for next week ({spots} spots)", roster, default=now_starting,
                                 format_func=lambda p: _name(players, p), key=f"lineup_{g['id']}_{g['revision']}")
         if st.button("Save lineup", key="lineup_save"):
             s.do(g["id"], lambda d: season.set_lineup(d, s.visitor.id, chosen, players), "Lineup saved.")
+            milestone(st, "fantasy", "lineup_set", "Changed the starting lineup", once=f"{g['id']}:{week}",
+                      metrics={"week": int(week)}, resume="leagues")
             st.rerun()
 
     def row(p: str) -> dict:
@@ -770,7 +855,7 @@ def _trades(s: Screen, g: dict) -> None:
                     s.do(g["id"], lambda d, i=t["id"], y=yes: lg.review_trade(d, s.visitor.id, i, y, s.now()),
                          "Trade approved." if yes else "Trade vetoed.")
                     st.rerun()
-    for t in [t for t in g["trades"] if t["status"] == "open" and s.now() - t["at"] <= lg.TRADE_DAYS * 86400]:
+    for t in [t for t in g["trades"] if t["status"] == "open" and s.now() <= lg.expires_at(t)]:
         sent = t["from"] == team
         with st.container(border=True):
             other_name = plain(g["teams"][t["to"] if sent else t["from"]]["name"])
@@ -791,13 +876,15 @@ def _trades(s: Screen, g: dict) -> None:
                                       (f"{other_name} gives", "players", [_name(players, p) for p in t["give"]],
                                        f"Them {r['their_change']:+.1f}", "info")])
                 st.caption(f"{r['verdict']} Change in each side's best lineup value.")
-            st.caption(f"Offers expire {lg.TRADE_DAYS} days after they are sent. To counter, build a different offer "
+            st.caption(f"This offer closes in {_left(lg.expires_at(t) - s.now())}. To counter, build a different offer "
                        "below and send it as a counter.")
             a, b = st.columns(2)
             for col, label, yes in ((a, "Accept", True), (b, "Decline", False)):
                 if col.button(label, key=f"tr_{label}_{t['id']}"):
                     s.do(g["id"], lambda d, i=t["id"], y=yes: lg.answer_trade(d, s.visitor.id, i, y, players, s.now()),
                          "Trade accepted." if yes else "Offer declined.")
+                    if yes:
+                        milestone(st, "fantasy", "trade_accepted", "Accepted a trade", once=t["id"], resume="leagues")
                     st.rerun()
     others = [t for t in g["teams"] if t != team]
     if g["status"] in (lg.ACTIVE, lg.PLAYOFFS):
@@ -813,14 +900,28 @@ def _trades(s: Screen, g: dict) -> None:
         mine, theirs = ([players[p] for p in g["rosters"][t] if p in players] for t in (team, other))
         r = evaluate(mine, theirs, give, get, settings)
         st.markdown(f"{r['verdict']}. Your best lineup {r['my_change']:+.1f}, theirs {r['their_change']:+.1f}.")
+        days = _deadline(st, "tr_days")
         if st.button("Send offer", key="tr_send", disabled=not r["legal"]):
-            s.do(g["id"], lambda d: lg.propose_trade(d, s.visitor.id, other, give, get, s.now()), "Offer sent.")
+            if s.do(g["id"], lambda d: lg.propose_trade(d, s.visitor.id, other, give, get, s.now(), days), "Offer sent."):
+                milestone(st, "fantasy", "trade_offered", "Sent a trade offer", once=f"{g['id']}:{g['revision']}",
+                          metrics={"count": len(give) + len(get)}, resume="leagues")
             st.rerun()
         received = next((t for t in g["trades"] if t["status"] == "open" and t["to"] == team and t["from"] == other), None)
         if received and st.button("Send as a counter to their offer", key="tr_counter", disabled=not r["legal"]):
-            s.do(g["id"], lambda d: lg.counter_trade(d, s.visitor.id, received["id"], give, get, s.now()),
+            s.do(g["id"], lambda d: lg.counter_trade(d, s.visitor.id, received["id"], give, get, s.now(), days),
                  "Counter-offer sent. Their offer is closed.")
             st.rerun()
+
+
+def _deadline(st: Any, key: str) -> int:
+    """How long the other team has to answer (Baseball's offer deadlines)."""
+    return st.selectbox("Offer open for", lg.OFFER_DAYS, index=lg.OFFER_DAYS.index(lg.TRADE_DAYS), key=key,
+                        format_func=lambda d: f"{d} day{'s' if d != 1 else ''}")
+
+
+def _left(seconds: float) -> str:
+    hours = max(0, int(seconds // 3600))
+    return f"{hours // 24} days {hours % 24} hours" if hours >= 24 else f"{hours} hours" if hours else "under an hour"
 
 
 def _trade_ideas(s: Screen, g: dict, team: str, players: dict, settings: Settings, others: list[str]) -> None:
@@ -989,29 +1090,51 @@ def _bracket_and_schedule(s: Screen, g: dict) -> None:
 def _room_chat(s: Screen, g: dict) -> None:
     """The league's talk, inside the draft room. Messages live in the league, picks in the draft, so a message can
     never hold up or undo a pick (Baseball's lesson: chat must not touch the board's revision)."""
-    st, league = s.st, s.store.load("league", g["id"]) or g
+    st = s.st
+    league = lg.view_for(s.store.load("league", g["id"]) or g, s.visitor.id)  # private messages: only yours
     with st.expander("Draft chat", expanded=True):
         for m in league["messages"][-8:]:
-            st.markdown(f"**{plain(m['name'])}**: {plain(m['body'])}")
+            st.markdown(_said(m, s.visitor.id))
         key = f"room_talk_{g['id']}_{len(league['messages'])}"
-        a, b = st.columns([5, 1], vertical_alignment="bottom")
+        a, c, b = st.columns([4, 2, 1], vertical_alignment="bottom")
         body = a.text_input("Message", max_chars=300, key=key, placeholder="Say something to the league")
+        to = _recipient(c, g, s.visitor.id, "room_talk_to")
         if b.button("Send", key="room_talk_send") and body.strip():
-            s.do(g["id"], lambda d: lg.post(d, s.visitor.id, body, s.now()))
+            s.do(g["id"], lambda d: lg.post(d, s.visitor.id, body, s.now(), to))
+
+
+def _said(m: dict, me: str) -> str:
+    """One chat line; a private one says who it is between."""
+    if m.get("to"):
+        other = m["to_name"] if m["user"] == me else "you"
+        return f"🔒 **{plain(m['name'])}** to {plain(other)}: {plain(m['body'])}"
+    return f"**{plain(m['name'])}**: {plain(m['body'])}"
+
+
+def _recipient(where: Any, g: dict, me: str, key: str) -> str | None:
+    """Everyone, or one manager privately."""
+    people = {u: m["name"] for u, m in g["members"].items() if u != me}
+    pick = where.selectbox("To", ["", *people], key=key, format_func=lambda u: "Everyone" if not u else
+                           f"{people[u]} (private)")
+    return pick or None
 
 
 def _talk(s: Screen, g: dict) -> None:
     st = s.st
     # The box is named after the number of messages saved, so it empties only once a message is really stored.
     key = f"talk_{g['id']}_{len(g['messages'])}"
-    body = st.text_input("Message", max_chars=1000, key=key)
+    a, b = st.columns([4, 2], vertical_alignment="bottom")
+    body = a.text_input("Message", max_chars=1000, key=key)
+    to = _recipient(b, g, s.visitor.id, "talk_to")
     if st.button("Send", key="talk_send"):
-        s.do(g["id"], lambda d: lg.post(d, s.visitor.id, body, s.now()))
+        s.do(g["id"], lambda d: lg.post(d, s.visitor.id, body, s.now(), to))
         st.rerun()
+    st.caption("A private message is seen only by the two of you; the commissioner cannot read it.")
     for m in reversed(g["messages"][-50:]):
         a, b = st.columns([6, 1])
-        a.markdown(f"**{plain(m['name'])}**: {plain(m['body'])}")
-        if s.visitor.id in (m["user"], g["commissioner"]) and b.button("Delete", key=f"ms_{m['id']}"):
+        a.markdown(_said(m, s.visitor.id))
+        can = (m["user"],) if m.get("to") else (m["user"], g["commissioner"])
+        if s.visitor.id in can and b.button("Delete", key=f"ms_{m['id']}"):
             s.do(g["id"], lambda d, i=m["id"]: lg.delete_message(d, s.visitor.id, i))
             st.rerun()
 

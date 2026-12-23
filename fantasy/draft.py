@@ -355,12 +355,44 @@ def recommend(draft: dict, team_id: str, limit: int = 5) -> list[dict]:
     return sorted(out, key=lambda r: (-r["score"], r["player"]["rank"]))[:limit]
 
 
+QUEUE_MODES = {"fixed": "In my order", "adaptive": "The best fit in my queue right now"}
+AUTO_PREFS = {"coach": "The draft coach's pick", "board": "The best player left on the board"}
+
+
+def set_queue_mode(draft: dict, team_id: str, mode: str) -> None:
+    if team_id not in draft["queues"] or mode not in QUEUE_MODES:
+        raise DraftError("That is not a queue mode.")
+    draft.setdefault("queue_modes", {})[team_id] = mode
+    _touch(draft)
+
+
+def set_auto_pref(draft: dict, team_id: str, pref: str) -> None:
+    if team_id not in draft["queues"] or pref not in AUTO_PREFS:
+        raise DraftError("That is not an automatic pick choice.")
+    draft.setdefault("auto_prefs", {})[team_id] = pref
+    _touch(draft)
+
+
 def auto_choice(draft: dict, team_id: str) -> tuple[str, str]:
-    """(player id, source): the first usable queued player, otherwise the top recommendation."""
+    """(player id, source) when the app picks for a team (Baseball's queue modes and auto-pick preference).
+
+    Queue, "fixed" (the default): the first queued player who fits. "adaptive": of the queued players who fit, the
+    one the coach rates best now. Nobody usable queued: the coach's pick, or with "board" the best player left on
+    the board who fits."""
     free = {p["id"]: p for p in available(draft)}
-    for pid in draft["queues"].get(team_id, []):
-        if pid in free and can_add(draft, team_id, free[pid]):
-            return pid, QUEUE
+    queued = [pid for pid in draft["queues"].get(team_id, []) if pid in free and can_add(draft, team_id, free[pid])]
+    if queued:
+        if draft.get("queue_modes", {}).get(team_id) == "adaptive" and len(queued) > 1:
+            plan, own = draft.get("strategies", {}).get(team_id, BALANCED), draft.get("custom_strategies", {})
+            settings = _settings(draft)
+            rated = {r["player"]["id"]: r["score"] for r in recommend(draft, team_id, limit=60)}
+            return max(queued, key=lambda pid: (rated.get(pid, plan_value(free[pid], plan, settings, own)),
+                                                -free[pid]["rank"])), QUEUE
+        return queued[0], QUEUE
+    if draft.get("auto_prefs", {}).get(team_id) == "board":
+        fits = sorted(addable(draft, team_id), key=lambda p: p["rank"])
+        if fits:
+            return fits[0]["id"], AUTO
     best = recommend(draft, team_id, 1)
     if not best:
         raise DraftError("No remaining player fits this roster. The commissioner needs to undo a pick.")
