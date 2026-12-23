@@ -232,7 +232,7 @@ def _lobby(s: Screen, g: dict) -> None:
                      f"Waiting for {missing} more team{'s' if missing != 1 else ''}.",
                      f"{SCORING[g['settings']['scoring']]}, {g['settings']['pick_seconds']} seconds a pick, "
                      f"top {g['settings']['playoff_teams']} make the playoffs.", "good" if not missing else "info")
-    look.tiles(st, [("Teams", f"{len(g['teams'])} of {g['size']}", ""),
+    look.tiles(st, [("Teams", f"{len(g['teams'])} of {g['size']} teams", "joined so far"),
                     ("Scoring", SCORING[g["settings"]["scoring"]], ""),
                     ("Draft", "Auction" if g["settings"].get("draft_type") == "auction" else "Snake",
                      f"{g['settings']['pick_seconds']} s a pick"),
