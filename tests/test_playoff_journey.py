@@ -29,6 +29,9 @@ class MorningOf:
     def __getattr__(self, name):
         return getattr(self.base, name)
 
+    def now(self):  # noon Eastern on that day (the hub asks its supplier for the time)
+        return datetime.combine(self.day, datetime.min.time()).replace(hour=16, tzinfo=timezone.utc)
+
     def schedule(self, season):
         games = self.base.schedule(season)
         if season != "2025-26":
