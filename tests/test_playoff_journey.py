@@ -50,7 +50,11 @@ def at(day: str):
 
 
 def page_text(app):
-    return " ".join(str(x.value) for kind in (app.markdown, app.caption, app.info, app.warning) for x in kind)
+    """What the page says, without the shared stylesheet (whose CSS has numbers like 100% in it)."""
+    import re
+
+    text = " ".join(str(x.value) for kind in (app.markdown, app.caption, app.info, app.warning) for x in kind)
+    return re.sub(r"<style>.*?</style>", "", text, flags=re.S)
 
 
 @pytest.mark.parametrize("day", ["2026-04-21", "2026-05-08", "2026-05-24", "2026-06-08"])
