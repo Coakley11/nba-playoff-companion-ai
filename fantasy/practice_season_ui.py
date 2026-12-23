@@ -145,8 +145,11 @@ def _play_ahead(st: Any, store: ps.SessionStore, league: dict, s: PracticeScreen
         return
     week = season.current_week(league, s.today)
     total = len(league["schedule"]) + season._rounds(Settings.from_state(league["settings"]))
+    from fantasy import look
+
     with st.container(border=True):
-        st.markdown("**Play ahead of the NBA calendar**")
+        look.section(st, "league", "⏩", "Play ahead of the NBA calendar",
+                     "Finish a week, or play the whole season to a champion. Unplayed weeks are simulated.")
         st.caption("Weeks the NBA has already played are scored from real games. To play the rest of your season "
                    "now, play ahead: weeks the NBA has not played yet are **simulated** from each player's per-game "
                    "averages, with game-to-game variation and missed games, and are labelled as simulated. Set your "

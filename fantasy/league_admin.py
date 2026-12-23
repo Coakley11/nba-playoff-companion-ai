@@ -136,11 +136,60 @@ def _send(s: Any, g: dict, found: dict) -> None:
     st.rerun()
 
 
+# --- commissioner tools ------------------------------------------------------------------------------------
+
+def commissioner_tools(s: Any, g: dict) -> None:
+    """The commissioner's own panel (Baseball's commissioner panel): members before the draft, and acting for an
+    absent manager during the season. Everything is logged in League news."""
+    from fantasy import look
+
+    ui, st = _ui(), s.st
+    if g["commissioner"] != s.visitor.id:
+        return
+    look.section(st, "ami", "🛡️", "Commissioner tools", "Only you see this panel. Every action appears in League news.")
+    others = [u for u in g["members"] if u != s.visitor.id]
+    if g["status"] == lg.FORMING and others:
+        with st.container(border=True):
+            for u in others:
+                m = g["members"][u]
+                a, b, c = st.columns([3, 1, 1], vertical_alignment="center")
+                a.markdown(f"**{ui.plain(g['teams'][m['team']]['name'])}** · {ui.plain(m['name'])}")
+                if b.button("Remove", key=f"comm_remove_{u}"):
+                    s.do(g["id"], lambda d, x=u: lg.remove_member(d, s.visitor.id, x, time.time()),
+                         f"{m['name']} was removed from the league.")
+                    st.rerun()
+                if c.button("Make commissioner", key=f"comm_hand_{u}"):
+                    s.do(g["id"], lambda d, x=u: lg.hand_over(d, s.visitor.id, x, time.time()),
+                         f"{m['name']} is now the commissioner.")
+                    st.rerun()
+    if g["status"] in (lg.ACTIVE, lg.PLAYOFFS):
+        people = [t for t, v in g["teams"].items() if v.get("owner") and not v.get("computer")]
+        with st.container(border=True):
+            a, b = st.columns([3, 2], vertical_alignment="bottom")
+            team = a.selectbox("Act for a team", people, key="comm_team", format_func=lambda t: g["teams"][t]["name"])
+            if b.button("Set its best lineup", key="comm_lineup"):
+                s.do(g["id"], lambda d: lg.best_lineup_for(d, s.visitor.id, team, s.players(g), time.time()),
+                     f"Best lineup set for {g['teams'][team]['name']}.")
+                st.rerun()
+            st.caption("For a manager who is away: their best lineup from the next unlocked week. They can change it "
+                       "again whenever they are back.")
+            if others:
+                x, y = st.columns([3, 2], vertical_alignment="bottom")
+                who = x.selectbox("Hand the league to", others, key="comm_next",
+                                  format_func=lambda u: g["members"][u]["name"])
+                if y.button("Make commissioner", key="comm_hand_season"):
+                    s.do(g["id"], lambda d: lg.hand_over(d, s.visitor.id, who, time.time()),
+                         f"{g['members'][who]['name']} is now the commissioner.")
+                    st.rerun()
+
+
 # --- settings ----------------------------------------------------------------------------------------------
 
 def settings_panel(s: Any, g: dict) -> None:
     """Everyone sees the settings and their history; the commissioner may change what is not locked."""
     ui, st = _ui(), s.st
+    if g["status"] != lg.FORMING:
+        commissioner_tools(s, g)
     current, blocked = Settings.from_state(g["settings"]), ls.locks(g)
     rows = [{"Setting": ls.LABELS[k], "Now": ls.describe(k, v),
              "Can change": "No: " + blocked[k] if k in blocked else "Yes"}

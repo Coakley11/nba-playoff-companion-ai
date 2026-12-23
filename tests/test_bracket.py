@@ -113,3 +113,26 @@ ui.render_bracket(st, Sourced(games, fetched_at=1.0), Sourced(from_results(seaso
     at.toggle(key="companion_rooting").set_value(True).run()
     assert not at.exception and len(at.dataframe) == 3
     assert any("Rooting guide for the Knicks" in str(m.value) for m in at.markdown)
+
+
+def test_what_the_next_playoff_game_means_for_the_series_and_the_title():
+    games = upto(date(2026, 4, 24))  # first round under way
+    stake = bracket.game_stakes(games, TABLE, "NYK", sims=600)
+    assert stake and stake["round"] == 1 and stake["opponent"]
+    w, o = stake["now"]
+    assert stake["win"]["score"] == (w + 1, o) and stake["loss"]["score"] == (w, o + 1)
+    assert stake["win"]["series"] > stake["series_now"] > stake["loss"]["series"]
+    assert stake["win"]["title"] >= stake["loss"]["title"]  # the same random numbers in both cases
+    line = bracket.stakes_line(stake, "Knicks", "Hawks")
+    assert line.startswith("Our estimate: with a win against the Hawks") and "title" in line and "100%" not in line
+    assert bracket.game_stakes(SEASON, TABLE, "NYK") is None  # no open series once the playoffs are over
+    assert bracket.game_stakes(upto(date(2026, 4, 1)), TABLE, "NYK") is None  # no bracket yet
+
+
+def test_a_series_winning_game_and_an_elimination_game_are_said_plainly():
+    stake = {"win": {"score": (4, 2), "series": 1.0, "title": 0.31}, "loss": {"score": (3, 3), "series": 0.55,
+                                                                             "title": 0.16}}
+    line = bracket.stakes_line(stake, "Knicks", "Celtics")
+    assert "the series is theirs (title 31%)" in line and "they are level at 3-3 and the chance drops to 55%" in line
+    out = {"win": {"score": (3, 3), "series": 0.5, "title": 0.1}, "loss": {"score": (2, 4), "series": 0.0, "title": 0.0}}
+    assert "they are out (title under 1%)" in bracket.stakes_line(out, "Knicks", "Celtics")

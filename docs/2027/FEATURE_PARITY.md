@@ -7,18 +7,20 @@ redesign work after `e431634` (Dev runs `e431634`).
 
 ## The short answer
 
-| | How close | What is left |
-|---|---|---|
-| | Before the redesign | Now | What is left |
-|---|---|---|---|
-| **Fantasy Basketball: what it does** | 75% | **About 80%** of Baseball's fantasy capabilities, and ahead in several areas | Saved named strategies, draft "what if" editing, private messages, notifications |
-| **Fantasy Basketball: how it looks** | 25% | **About 80%**: Baseball's component set is in place; 11 of the 13 priority pages are fully redesigned, 2 partly | Phone section buttons; Saved drafts and the commissioner screens are still mostly plain |
-| **NBA Playoff Companion** | 80% | **About 87%**: redesigned around your team, with what each game means for it | Hosted data during the playoffs, AI writing (off until a key is approved), series history, the in-game series and title line during the playoffs |
+| | Before the redesign | `65908f1` (on Dev) | Now | What is left |
+|---|---|---|---|---|
+| **Fantasy Basketball: what it does** | 75% | 80% | **About 84%** of Baseball's fantasy capabilities, and ahead in several areas | Queue modes, draft "what if" editing, private messages, notifications, rule-change workflow |
+| **Fantasy Basketball: how it looks** | 25% | 80% | **About 90%**: every Baseball component in place; all 13 priority pages redesigned | League settings history and the league talk page are still plain lists |
+| **NBA Playoff Companion** | 80% | 87% | **About 92%**: built around your team, including what each playoff game means for your series and title chances | Needs outside decisions: hosted data during the playoffs, AI writing, the archive's data rights |
 
-How the look was measured: each of Baseball's eight design components counts once (now 7.5 of 8), and each of
-the thirteen priority pages counts once if it uses them throughout, half if partly (now 11 + 2 × 0.5 = 12 of 13).
-Both measures are above 90%; the overall figure is set lower, at about 80%, because screens outside the priority
-list (Saved drafts, league creation and settings, the commissioner tools) are still mostly plain Streamlit.
+**Development complete versus deployment dependencies.** Everything above marked ✅ is built and tested. What
+remains for customers is mostly not code: a hosted database for private leagues, a statistics source for real
+player data on the hosted app, an AI key for written commentary, the photos setting, the archive's data rights, and
+setting `live_season = "playoffs"` before launch (see "What needs outside decisions").
+
+How the look was measured: each of Baseball's nine design components counts once (now 9 of 9), and each of the
+thirteen priority pages counts once if it uses them throughout, half if partly (now 13 of 13). The
+overall figure is set a little lower because a few secondary screens are still plain.
 
 How the percentages were worked out: each Baseball capability below counts once. A match counts 1, a partial
 match counts 0.5 and a missing one counts 0. Features Basketball has and Baseball does not are listed separately
@@ -32,17 +34,17 @@ Legend: ✅ matches · 🟡 partly · ⬜ missing · ➕ Basketball only.
 |---|---|---|
 | Draft against computer teams | Snake or auction, 2–16 teams, pick clock, pause and resume, five computer styles | ✅ |
 | Recover an unfinished draft | Autosaved after every pick; "Continue that draft" after a reload | ✅ |
-| Saved draft library (name, rename, delete, active draft) | Named saved drafts with rename and delete; no "active draft" marker | 🟡 |
+| Saved draft library (name, rename, delete, active draft) | Named saved drafts with rename and delete, an overview, and an active draft that Ask AMI answers about | ✅ |
 | Post-draft grades | Pick grades and a lineup rank | ✅ |
 | Draft board (round by team) | Board, with prices in auctions | ✅ |
 | Edit the board: set any pick, undo, add a round, "what if" picks | Undo only | ⬜ |
 | Import a draft from a file | — | ⬜ |
 | Draft Lab: full computer draft with best and worst picks and team rankings | **Strategy lab**: each strategy drafts from the same seats against the same computer teams, then plays full simulated seasons; ranked by average place, playoffs and titles. No best and worst picks list | 🟡 |
-| Export picks (CSV or Excel) | — | ⬜ |
+| Export picks (CSV or Excel) | CSV download of every pick (and price in auctions) | ✅ |
 | Convert a mock into a live draft or a league | Converts into a practice season; not into a private league | 🟡 |
 | ➕ Auction mock drafts with a virtual budget | Baseball offers snake only | ➕ |
 
-**Parity: about 65%** (was 60%).
+**Parity: about 80%** (was 60%).
 
 ## 2. Live multiplayer Draft Room
 
@@ -56,7 +58,7 @@ Legend: ✅ matches · 🟡 partly · ⬜ missing · ➕ Basketball only.
 | Commissioner drafts for an absent team | "Let the app draft for this team" | ✅ |
 | Draft chat | Draft chat in the room | ✅ |
 | Private and direct messages, chat moderation | — | ⬜ |
-| Status strip: on the clock, up next, your next pick | On the clock only | 🟡 |
+| Status strip: on the clock, up next, your next pick | On the clock, up next and your next pick, under the clock | ✅ |
 | Auto-pick now, reset timer, save and continue later | Take back last pick; no reset timer or save for later in league rooms | 🟡 |
 | Completion panel: save, analyze, export, open the league | The league opens by itself; no export | 🟡 |
 | ➕ Auction drafts, nominations and proxy bidding | Baseball offers snake only | ➕ |
@@ -70,15 +72,16 @@ slowest 2.8 seconds, on desktop and phone.
 |---|---|---|
 | Strategy chosen per draft, kept private | Five strategies, private to each manager | ✅ |
 | Player queue | Queue in mock and league drafts | ✅ |
-| Strategy page: settings, team needs, recommended targets, positional depth | Inside the draft only | 🟡 |
-| Saved named strategies with notes | — | ⬜ |
+| Strategy page: settings, team needs, recommended targets, positional depth | **Draft strategy** section: your strategies, the one used in your next mock draft, an editor and the strategy lab; team needs and targets stay in the draft coach | ✅ |
+| Saved named strategies with notes | Your own strategies (categories to chase and give up, favoured positions, strictness, durability, notes), kept with the account, used in mock drafts, league rooms, auctions and the lab | ✅ |
 | Queue modes: fixed order or adaptive | — | ⬜ |
 | In-draft approaches (balanced, best available, value, scarcity, roster-aware) | Strategies cover similar ground; no separate approach selector | 🟡 |
 | Strategy fit indicator on players | The draft coach rates each suggestion 1 to 5 stars for fit with your roster and plan | 🟡 |
 | ➕ Test a strategy over whole simulated seasons | Strategy lab | ➕ |
 
-**Parity: about 50%** (was 40%). Still the weakest functional area: saved named strategies and queue modes are
-missing.
+| ➕ Strategy lab: compare strategies over repeated simulated seasons, in both scoring formats and in snake and auction drafts, with roster construction, margins of error and explanations | | ➕ |
+
+**Parity: about 75%** (was 40%). Queue modes (fixed or adaptive) are the main gap left.
 
 ## 4. Draft recommendations and AI help in the draft
 
@@ -160,12 +163,12 @@ missing.
 | Settings changes: review, confirm, history; locked once results exist | Same, with safe-after-draft rules | ✅ |
 | Invitations by account name, revoke, accept or decline | ✅ | ✅ |
 | Draft-room powers (countdown, pause, close) | ✅ | ✅ |
-| Remove a member before the draft | The rule exists and is tested; no commissioner button yet (Baseball can only revoke invitations) | 🟡 |
-| Act for an unclaimed team during the season (lineups, waivers, trades) | Draft only | 🟡 |
+| Remove a member before the draft | Commissioner tools: remove, or make commissioner (Baseball can only revoke invitations) | ✅ |
+| Act for an unclaimed team during the season (lineups, waivers, trades) | Sets an absent manager's best lineup; waivers and trades stay with the manager | 🟡 |
 | Rule-change workflow (announce, discuss, confirm) | — | ⬜ |
 | Chat moderation | — | ⬜ |
 
-**Parity: about 65%.**
+**Parity: about 70%** (was 65%).
 
 ## 10. AI management help outside the draft
 
@@ -204,20 +207,21 @@ missing.
 | Position colours and pills | Draft coach cards, rankings cards and the lineup board | ✅ |
 | Player cards with photo or initials | Team-coloured initials badges and credited photos, now with rank, fit stars and reasons | ✅ |
 | Feature colours (Draft amber, My League green, AMI purple) | Same families and colours | ✅ |
-| Phone layouts (compact cards, pinned columns, section pills) | Compact cards and stacked tiles on phones, no sideways scrolling on any checked page; no section buttons | 🟡 |
+| Phone layouts (compact cards, pinned columns, section pills) | Compact cards and stacked tiles on phones; section buttons on phones for the Companion pages and a way back from Fantasy; Fantasy's sections are pill buttons on every screen | ✅ |
+| "Other tools" chips that jump to related pages | Shortcut buttons on the home page, the simulator, Draft strategy, rankings, saved drafts and after a practice season starts | ✅ |
 
-**Parity: about 94% of the components** (was 25%).
+**Parity: all 9 components** (was 25%).
 
 Priority pages: home ✅, Draft Room Simulator ✅, Live Draft Room ✅ (clock banner, status strip, coach cards),
-Draft Strategy 🟡 (strategy choice and lab, no separate page), player rankings and cards ✅, Team Management ✅,
+Draft Strategy ✅ (its own section: strategies, editor, lab), player rankings and cards ✅, Team Management ✅,
 Starting Lineup and Bench ✅ (lineup board), League Standings ✅, Weekly Matchups ✅ (scoreboard and category
-bars), Trade Analyzer ✅, Free Agents and Waivers ✅, AI Management Assistant ✅, Practice Season 🟡 (tiles and
-section head; the play-ahead panel is still a plain box).
+bars), Trade Analyzer ✅, Free Agents and Waivers ✅, AI Management Assistant ✅, Practice Season ✅ (tiles keeping real and
+simulated weeks apart, a play-ahead panel and the league screens).
 
 Compared with Baseball's screenshots: Basketball now has the same structure (page head, then the answer, then
-tiles, then detail) and the same feature colours. Baseball still differs in two visible ways: a row of section
-buttons at the top of phone screens, and "other tools" chips that jump to related pages. Streamlit tabs, which
-Basketball uses inside Fantasy, cannot be opened from a button, so those chips are not copied.
+tiles, then detail), the same feature colours, section buttons on phones and shortcut chips. Fantasy's sections
+moved from Streamlit tabs to pill buttons: tabs cannot be opened from a button, and they drew every section on each
+refresh. League creation, the lobby, the commissioner tools and saved drafts now use the same pieces.
 
 ## 13. Other fantasy features
 
@@ -228,7 +232,7 @@ Basketball uses inside Fantasy, cannot be opened from a button, so those chips a
 | Projection styles (conservative, balanced, aggressive) | One projection | ⬜ |
 | Sleepers and busts against expert rankings (ADP) | No free ADP source | ⬜ |
 | Watchlist | — | ⬜ |
-| Exports | — | ⬜ |
+| Exports | Draft picks as CSV | 🟡 |
 
 **Parity: about 35%.**
 
@@ -244,18 +248,17 @@ Basketball uses inside Fantasy, cannot be opened from a button, so those chips a
 
 ## Plan to close the gaps
 
-In order of value to the two core experiences:
+Done since the redesign began: the design system, trade ideas, saved named strategies and the Draft strategy
+section, the expanded strategy lab, the saved draft library with export, league creation, the lobby and
+commissioner tools, section buttons on phones and shortcut chips.
 
-1. ~~Design system~~: done in this round (page heads, answer cards, tiles, ranked lists, position pills, coach and
-   lineup cards, team banners and scoreboards).
-2. **Draft strategy page.** Saved named strategies with notes, fixed or adaptive queues and recommended targets.
-3. ~~Trade ideas~~: done. Still to add: a choice of offer deadline and trade alerts.
-4. **Remaining plain screens.** Saved drafts, league creation and settings, commissioner tools.
-5. **Draft room details.** Private messages, reset timer, save for later and export.
-6. **Mock draft extras.** "What if" board editing, best and worst picks in the lab, exports.
-7. **Commissioner.** Acting for an unclaimed team in season, and the rule-change workflow.
+Still to do, in order of value:
 
-Item 2, with the deadline choice and alerts, would bring functional parity to about 85%.
+1. **Queue modes** (fixed order or adaptive) in the draft queue.
+2. **Trade offers:** a choice of deadline, and alerts for new offers.
+3. **Draft room details:** private messages and a reset timer for the commissioner.
+4. **Mock draft extras:** "what if" board editing and best and worst picks in the lab.
+5. **Commissioner:** the rule-change workflow (announce, discuss, confirm).
 
 ## What needs outside decisions (not code)
 
@@ -277,10 +280,13 @@ Item 2, with the deadline choice and alerts, would bring functional parity to ab
 | Favourite-team analysis and commentary | ✅ Briefing, keys to victory, standout players, comeback odds when behind |
 | Rooting guide | ✅ Next likely opponent, plus a ranked guide: your title chance under each result elsewhere. In the regular season, "Today's other games that matter": who to root for and by how much |
 | Your team at the centre | ✅ A banner in your team's colours on My Team Today (record, seed, playoff chance), your row highlighted on scoreboards, "What this game means for your team" in the Live Game Center |
-| Bracket and series analysis | ✅ Every series by round, chance for the side ahead, path to the title by round |
+| Bracket and series analysis | ✅ Series cards by round in the teams' colours, your series outlined, chance for the side ahead, path to the title by round |
+| What a playoff game means | ✅ Before and during your team's game: series score, series chance and title chance after a win and after a loss (same random numbers in both cases) |
+| Game at a glance | ✅ Lead changes, each side's biggest lead and a run in progress, coloured for your side |
 | Momentum and comeback probabilities | ✅ Labelled estimates |
-| Championship probabilities | ✅ Simulated from the bracket as it stands |
-| Legacy Tracker | ✅ |
+| Championship probabilities | ✅ Ranked list of title chances with your team highlighted, simulated from the bracket as it stands |
+| Legacy Tracker | ✅ Rank, total, share of the record and the next player to pass as tiles; all-time leaders as a ranked list |
+| Phone navigation | ✅ Section buttons at the top of every Companion page on phones |
 | Historical playoff comparisons | 🟡 Internal only, until the archive's data rights are settled |
 | Live in the playoffs only | Set `live_season = "playoffs"` before customer launch |
 
@@ -288,5 +294,6 @@ Each game's effect on your team's playoff chances is read from the same simulate
 (no extra simulation), and is shown only when it is larger than twice the simulation's margin of error, so noise
 is never presented as a reason to root for someone.
 
-Still open: how game developments change your series and title chances, said in one line during a live playoff game;
-series history comparisons once the archive can be used; written AI commentary once an AI key is approved.
+Still open (all need outside decisions): series history comparisons once the archive can be used; written AI
+commentary once an AI key is approved; hosted live data during the playoffs. Playoff screens are tested with the
+recorded 2025-26 playoffs; regular-season games are used for live development only.

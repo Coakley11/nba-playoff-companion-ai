@@ -37,7 +37,7 @@ def bracket_rows(games: list[dict], standings: list[dict]) -> list[dict]:
             state = f"Tied {wa}-{wb}" if wa == wb else f"{nickname(a)} lead {wa}-{wb}"
             chance = series_chance(a, b, wa, wb, s["home"] == a, rating)
         rows.append({"round": s["round"], "conference": s["conference"], "teams": (a, b), "state": state,
-                     "chance": chance, "leader": a})
+                     "chance": chance, "leader": a, "wins": (wa, wb), "winner": s["winner"]})
     return rows
 
 
@@ -241,3 +241,46 @@ def rooting(games: list[dict], standings: list[dict], team: str) -> list[str]:
                    "win helps.")
     out.append("A long series helps too: every extra game is more wear for whoever comes through.")
     return out
+
+
+def game_stakes(games: list[dict], standings: list[dict], team: str, sims: int = 1000, seed: int = 11) -> dict | None:
+    """What ``team``'s next game in its open series means: the series score, its chance to win the series and its
+    title chance after a win and after a loss, with the same random numbers in both cases (so the difference comes
+    from the result). None when the team has no open series or the bracket is incomplete."""
+    series = series_list(games, standings)
+    if len([s for s in series if s["round"] == 1]) != 8:
+        return None
+    i = next((k for k, s in enumerate(series) if team in s["teams"] and not s["winner"]), None)
+    if i is None:
+        return None
+    s = series[i]
+    other = next(t for t in s["teams"] if t != team)
+    w, o = s["wins"].get(team, 0), s["wins"].get(other, 0)
+    rating, home = ratings(games), s["home"] == team
+    out = {"round": s["round"], "opponent": other, "now": (w, o),
+           "series_now": series_chance(team, other, w, o, home, rating)}
+    for key, (a, b) in (("win", (w + 1, o)), ("loss", (w, o + 1))):
+        forced = list(series)
+        forced[i] = {**s, "wins": {team: a, other: b},
+                     "winner": team if a == 4 else other if b == 4 else None}
+        out[key] = {"score": (a, b), "series": series_chance(team, other, a, b, home, rating),
+                    "title": _simulate(forced, rating, standings, sims, seed).get(team, [0.0] * 4)[3]}
+    out["title_now"] = _simulate(series, rating, standings, sims, seed).get(team, [0.0] * 4)[3]
+    return out
+
+
+def stakes_line(stake: dict, nick: str, opponent: str) -> str:
+    """One sentence on what the next game means, for a fan of ``nick``."""
+    def score(a: int, b: int) -> str:
+        return f"lead {a}-{b}" if a > b else f"trail {a}-{b}" if a < b else f"are level at {a}-{b}"
+
+    def pct(p: float) -> str:
+        return "over 99%" if p > 0.99 else "under 1%" if p < 0.01 else f"{p:.0%}"
+
+    win, loss = stake["win"], stake["loss"]
+    first = ("the series is theirs" if win["score"][0] == 4 else
+             f"they {score(*win['score'])} with a {pct(win['series'])} chance to take the series")
+    second = ("they are out" if loss["score"][1] == 4 else
+              f"they {score(*loss['score'])} and the chance drops to {pct(loss['series'])}")
+    return (f"Our estimate: with a win against the {opponent}, {first} (title {pct(win['title'])}); "
+            f"with a loss, {second} (title {pct(loss['title'])}).")

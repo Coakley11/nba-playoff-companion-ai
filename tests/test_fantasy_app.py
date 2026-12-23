@@ -172,6 +172,8 @@ def test_friends_draft_and_play_a_season_together(monkeypatch, tmp_path, where):
     talk.input("<b>hi</b> [x](http://bad)").run()
     press(bob, "Send")
     assert r"\<b\>hi\</b\> \[x\]" in said(cat.run())
+    cat.session_state["fantasy_section"] = "Ask AMI"  # Cat opens Ask AMI
+    cat.run()
     ask = next(t for t in cat.text_input if t.label == "Ask AMI")
     ask.input("what are my weak categories?")
     press(cat, "Ask")
@@ -469,3 +471,24 @@ def test_a_saved_strategy_is_used_in_the_next_mock_draft(monkeypatch):
     assert not app.exception and draft["strategies"]["me"] == f"{key}@me"
     assert draft["custom_strategies"][f"{key}@me"]["name"] == "Punt FT%, big men"
     assert len({v for k, v in draft["strategies"].items() if k != "me"}) >= 3  # computers draft in different ways
+
+
+def test_saved_drafts_can_be_exported_and_one_made_active_for_ami(monkeypatch):
+    monkeypatch.setattr(pv, "_default", provider())
+    app = AppTest.from_string(PAGE, default_timeout=60).run()
+    app.selectbox(key="mock_teams").select(8).run()
+    app.button(key="mock_start").click().run()
+    for _ in range(13):
+        click_a_pick(app)
+    app.session_state["fantasy_section"] = "Saved drafts"
+    app.run()
+    assert not app.exception
+    page = " ".join(str(m.value) for m in app.markdown)
+    assert 'class="hk-tiles"' in page and "Active draft" in page
+    app.button(key="mock_saved_active").click().run()
+    saved = app.session_state["fantasy_saved_drafts"][0]
+    assert app.session_state["fantasy_active_draft"] == saved["id"]
+    app.session_state["fantasy_section"] = "Ask AMI"
+    app.run()
+    about = app.selectbox(key="ami_where")
+    assert any(o.startswith("Active draft: ") for o in about.options) and not app.exception

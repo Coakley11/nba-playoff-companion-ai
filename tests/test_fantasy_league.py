@@ -222,3 +222,13 @@ def test_the_playoff_race_marks_clinched_and_eliminated_teams():
     assert lg.playoff_race(league) == {"A": "clinched", "B": "clinched", "C": "eliminated", "D": "eliminated"}
     league["status"] = lg.PLAYOFFS
     assert lg.playoff_race(league) == {}
+
+
+def test_the_commissioner_can_set_an_absent_managers_best_lineup():
+    refused(new(), lg.best_lineup_for, "u0", "x", PLAYERS, 1)  # not before the season
+    g = drafted()
+    refused(g, lg.best_lineup_for, "u1", team(g, 2), PLAYERS, 1)  # only the commissioner
+    refused(g, lg.best_lineup_for, "u0", "no-such-team", PLAYERS, 1)
+    best = lg.best_lineup_for(g, "u0", team(g, 2), PLAYERS, 1)
+    assert best and set(best) <= set(g["rosters"][team(g, 2)]) and g["lineups"][team(g, 2)] == best
+    assert "commissioner set the best lineup for Team 2" in g["log"][-1]["text"]

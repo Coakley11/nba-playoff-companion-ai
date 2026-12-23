@@ -19,6 +19,7 @@ from hoops_core.provider import DataHub, default_provider
 from hoops_core.season import eastern_today, season_for
 
 DRAFT, SAVED = "fantasy_mock_draft", "fantasy_saved_drafts"
+ACTIVE = "fantasy_active_draft"
 ME = "me"
 SECTION = "fantasy_section"
 SECTIONS = ("Draft simulator", "Draft strategy", "Leagues", "Ask AMI", "Player rankings", "Trade analyzer",
@@ -453,11 +454,20 @@ def _auction_review(st: Any, draft: dict) -> None:
 def _saved(st: Any, totals: list[dict], source: DataHub | None = None) -> None:
     from fantasy import look
 
-    look.section(st, "draft", "🗂️", "Saved drafts", "Review a draft, grade it, or play a practice season with it.")
+    look.section(st, "draft", "🗂️", "Saved drafts", "Review a draft, grade it, export it, or play a practice season "
+                                                       "with it.")
     saved = st.session_state.get(SAVED) or []
     if not saved:
         st.caption("Finished mock drafts are saved here.")
+        look.shortcuts(st, [("🎯 Start a mock draft", lambda: go(st, "Draft simulator"))], "saved_empty")
         return
+    active = st.session_state.get(ACTIVE)
+    look.tiles(st, [("Saved drafts", str(len(saved)), ""),
+                    ("Finished", str(sum(not x.get("unfinished") for x in saved)), ""),
+                    ("Unfinished", str(sum(bool(x.get("unfinished")) for x in saved)), "continue any time"),
+                    ("Active draft", next((x.get("name") or x["saved_at"][:10] for x in saved
+                                           if x.get("id") and x.get("id") == active), "None"),
+                     "AMI can answer about it")], "draft")
     from fantasy.practice_mode import LABEL, is_practice
 
     def practice(i: int) -> bool:
@@ -497,6 +507,24 @@ def _saved(st: Any, totals: list[dict], source: DataHub | None = None) -> None:
         saved[i]["name"] = new_name.strip()
         st.session_state[SAVED] = saved
         st.rerun()
+    import csv
+    import io
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["Pick", "Team", "Player"] + (["Price"] if any("price" in p for p in saved[i]["picks"]) else []))
+    for p in saved[i]["picks"]:
+        writer.writerow([p["number"], teams[p["team_id"]], p["name"]] + ([p.get("price", "")] if "price" in p else []))
+    a, b = st.columns(2)
+    a.download_button("Download the picks (CSV)", out.getvalue().encode("utf-8"), key="mock_saved_csv",
+                      file_name=f"basketball-draft-{saved[i]['saved_at'][:10]}.csv", mime="text/csv")
+    if saved[i].get("id") and not saved[i].get("unfinished"):
+        if saved[i]["id"] == active:
+            b.markdown("✅ **Active draft**: Ask AMI can answer about it.")
+        elif b.button("Make this my active draft", key="mock_saved_active",
+                      help="Ask AMI then answers questions about this draft's teams."):
+            st.session_state[ACTIVE] = saved[i]["id"]
+            st.rerun()
     if st.button("Delete this draft", key="mock_saved_delete"):
         st.session_state[SAVED] = saved[:i] + saved[i + 1:]
         st.rerun()
@@ -577,6 +605,20 @@ def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
         others = {t["name"]: dr.roster(draft, t["id"]) for t in draft["teams"] if t["id"] != ME}
         contexts["Mock draft"] = ami.Context(Settings.from_state(draft["settings"]), draft["pool"],
                                              dr.roster(draft, ME), others, draft, ME)
+    active = next((x for x in st.session_state.get(SAVED) or [] if x.get("id") == st.session_state.get(ACTIVE)
+                   and not x.get("unfinished")), None)
+    if active:
+        from fantasy.practice_season import settings_of
+
+        rules = settings_of(active)
+        by_id = {p["id"]: p for p in build_pool(totals, rules, teams=len(active["teams"]), min_games=1)}
+
+        def roster_of(team_id: str) -> list[dict]:
+            return [by_id[p["player_id"]] for p in active["picks"] if p["team_id"] == team_id and p["player_id"] in by_id]
+
+        contexts[f"Active draft: {active.get('name') or active['saved_at'][:10]}"] = ami.Context(
+            rules, list(by_id.values()), roster_of(ME), {t["name"]: roster_of(t["id"]) for t in active["teams"]
+                                                       if t["id"] != ME})
     contexts["All players"] = ami.Context(Settings(), build_pool(totals, Settings()))
     where = st.selectbox("About", list(contexts), key="ami_where")
     with st.form("ami_form"):
@@ -665,6 +707,14 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
     from fantasy import look
 
     look.styles(st)
+
+    def leave(choice: str) -> None:
+        from hoops_core import navigation as nav
+
+        if choice == "NBA Companion":
+            st.session_state[nav.KEY] = nav.COMPANION
+
+    look.phone_nav(st, "fantasy_mnav", ["Fantasy", "NBA Companion"], "Fantasy", leave)
     look.page_head(st, "draft", "🏀", "Basketball Companion", "Fantasy Basketball",
                    "Draft, manage and play a fantasy basketball season: mock drafts, leagues and a practice season.")
     look.quick_guide(st, [

@@ -222,6 +222,22 @@ def hand_over(league: dict, actor: str, user: str, now: float) -> None:
     _log(league, now, f"{league['members'][user]['name']} is now the commissioner.")
 
 
+def best_lineup_for(league: dict, actor: str, team: str, players: dict, now: float) -> list[str]:
+    """Commissioner, during the season: set the best lineup for a team whose manager is away (Baseball's
+    commissioner acting for a team). Takes effect from the next unlocked week, like any lineup change."""
+    from fantasy import season
+
+    _commissioner(league, actor)
+    _in_season(league)
+    if team not in league["teams"] or league["teams"][team].get("computer"):
+        raise LeagueError("Choose a team managed by a person.")
+    league["lineups"][team] = []
+    best = season.starters(league, team, players)
+    league["lineups"][team] = best
+    _log(league, now, f"The commissioner set the best lineup for {_team_name(league, team)}.")
+    return best
+
+
 def change_settings(league: dict, actor: str, settings: Settings, now: float, reason: str = "") -> None:
     """Commissioner only; what may change depends on how far the season is (``fantasy.league_settings``)."""
     from fantasy import league_settings

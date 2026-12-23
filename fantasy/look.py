@@ -135,18 +135,29 @@ CSS = """
  background:var(--hk-c);border:2px solid #fff}
 .hk-feed .w{font-size:.74rem;font-weight:700;color:#5a6f82;letter-spacing:.03em}.hk-feed .x{color:#0b2540}
 .st-key-hk_nav [role="radiogroup"],.st-key-hk_mnav [role="radiogroup"]{gap:.35rem;flex-wrap:wrap}
-.st-key-hk_nav label[data-baseweb="radio"],.st-key-hk_mnav label[data-baseweb="radio"]{border:1px solid #dfe7ef;
- border-radius:999px;padding:.22rem .75rem;background:#fff;margin:0;color:#0b2540}
-.st-key-hk_nav label[data-baseweb="radio"] > div:first-child,
-.st-key-hk_mnav label[data-baseweb="radio"] > div:first-child{display:none}
-.st-key-hk_nav label[data-baseweb="radio"]:has(input:checked){background:#fff7ed;border-color:#b45309;color:#b45309;
- font-weight:700}
-.st-key-hk_mnav label[data-baseweb="radio"]:has(input:checked){background:#f0fdfa;border-color:#0f766e;color:#0f766e;
- font-weight:700}
+.st-key-hk_nav [data-testid="stRadioOption"],.st-key-hk_mnav [data-testid="stRadioOption"]{border:1px solid #dfe7ef;
+ border-radius:999px;padding:.22rem .8rem;background:#fff;margin:0}
+.st-key-hk_nav [data-testid="stRadioOption"] > div > div > div:first-child,
+.st-key-hk_mnav [data-testid="stRadioOption"] > div > div > div:first-child{display:none}
+.st-key-hk_nav [data-testid="stRadioOption"] p,.st-key-hk_mnav [data-testid="stRadioOption"] p{color:#0b2540;
+ font-size:.88rem}
+.st-key-hk_nav [data-testid="stRadioOption"][data-selected="true"]{background:#fff7ed;border-color:#b45309}
+.st-key-hk_nav [data-testid="stRadioOption"][data-selected="true"] p{color:#b45309;font-weight:700}
+.st-key-hk_mnav [data-testid="stRadioOption"][data-selected="true"]{background:#f0fdfa;border-color:#0f766e}
+.st-key-hk_mnav [data-testid="stRadioOption"][data-selected="true"] p{color:#0f766e;font-weight:700}
 .st-key-hk_nav{border-bottom:1px solid #eef2f6;padding-bottom:.5rem;margin-bottom:.4rem}
 @media (min-width:641px){.st-key-hk_mnav{display:none}}
 [class*="st-key-hk_go_"] button{border-radius:999px;padding:.15rem .8rem;min-height:0;font-size:.85rem;
  border-color:#fed7aa;background:#fff7ed;color:#b45309}
+.hk-series{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:.5rem;margin:.3rem 0 .8rem}
+.hk-sc{border:1px solid #dfe7ef;border-radius:10px;overflow:hidden;background:#fff}
+.hk-sc.mine{box-shadow:0 0 0 2px #f3d77a}
+.hk-sc .tm{display:flex;align-items:center;gap:.45rem;padding:.32rem .55rem;border-left:5px solid var(--m)}
+.hk-sc .tm.out{opacity:.55}
+.hk-sc .crest{width:26px;height:26px;border-radius:50%;background:var(--m);border:2px solid var(--r);color:#fff;
+ font-size:.58rem;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none}
+.hk-sc .nm{flex:1;font-weight:650;color:#0b2540;font-size:.9rem}.hk-sc .w{font-weight:800;font-size:1.1rem;color:#0b2540}
+.hk-sc .ft{padding:.25rem .55rem;background:#f8fafc;color:#5a6f82;font-size:.76rem;border-top:1px solid #eef2f6}
 </style>
 """
 
@@ -396,3 +407,18 @@ def shortcuts(st: Any, items: Iterable[tuple[str, Any]], prefix: str) -> None:
     for i, (text, action) in enumerate(items):
         with cols[i]:
             st.button(text, key=f"hk_go_{prefix}_{i}", on_click=action)
+
+
+def series_cards(st: Any, cards: Iterable[dict]) -> None:
+    """Playoff series as small cards: {teams: (a, b), names: (..), wins: (wa, wb), winner, note, mine}."""
+    out = []
+    for c in cards:
+        rows = ""
+        for tri, name, w in zip(c["teams"], c["names"], c["wins"]):
+            gone = c.get("winner") and c["winner"] != tri
+            rows += (f'<div class="tm{" out" if gone else ""}" style="{_team_vars(tri)}"><div class="crest">'
+                     f'{escape(tri)}</div><div class="nm">{escape(name)}</div><div class="w">{int(w)}</div></div>')
+        out.append(f'<div class="hk-sc{" mine" if c.get("mine") else ""}">{rows}<div class="ft">{escape(c["note"])}'
+                   '</div></div>')
+    if out:
+        st.markdown(f'<div class="hk-series">{"".join(out)}</div>', unsafe_allow_html=True)
