@@ -7,11 +7,11 @@ redesign work after `e431634` (Dev runs `e431634`).
 
 ## The short answer
 
-| | Before the redesign | `65908f1` (on Dev) | Now | What is left |
+| | Before the redesign | `dbdfde5` (on Dev) | Now | What is left |
 |---|---|---|---|---|
-| **Fantasy Basketball: what it does** | 75% | 80% | **About 84%** of Baseball's fantasy capabilities, and ahead in several areas | Queue modes, draft "what if" editing, private messages, notifications, rule-change workflow |
-| **Fantasy Basketball: how it looks** | 25% | 80% | **About 90%**: every Baseball component in place; all 13 priority pages redesigned | League settings history and the league talk page are still plain lists |
-| **NBA Playoff Companion** | 80% | 87% | **About 92%**: built around your team, including what each playoff game means for your series and title chances | Needs outside decisions: hosted data during the playoffs, AI writing, the archive's data rights |
+| **Fantasy Basketball: what it does** | 75% | 84% | **About 90%** of Baseball's fantasy capabilities, and ahead in several areas | Draft "what if" editing, the commissioner's rule-change workflow |
+| **Fantasy Basketball: how it looks** | 25% | 90% | **About 92%**: every Baseball component in place; all 13 priority pages redesigned | League settings history and the league talk page are still plain lists |
+| **NBA Playoff Companion** | 80% | 92% | **About 94%**: built around your team, including what each playoff game means for your series and title chances | Needs outside decisions: hosted data during the playoffs, AI writing, the archive's data rights |
 
 **Development complete versus deployment dependencies.** Everything above marked ✅ is built and tested. What
 remains for customers is mostly not code: a hosted database for private leagues, a statistics source for real
@@ -57,7 +57,7 @@ Legend: ✅ matches · 🟡 partly · ⬜ missing · ➕ Basketball only.
 | Pause and resume | ✅, and resume waits until every manager is back (Baseball's rule) | ✅ |
 | Commissioner drafts for an absent team | "Let the app draft for this team" | ✅ |
 | Draft chat | Draft chat in the room | ✅ |
-| Private and direct messages, chat moderation | — | ⬜ |
+| Private and direct messages, chat moderation | Private messages to one manager (only the two see them); the commissioner can delete league talk but not private messages | ✅ |
 | Status strip: on the clock, up next, your next pick | On the clock, up next and your next pick, under the clock | ✅ |
 | Auto-pick now, reset timer, save and continue later | Take back last pick; no reset timer or save for later in league rooms | 🟡 |
 | Completion panel: save, analyze, export, open the league | The league opens by itself; no export | 🟡 |
@@ -74,14 +74,14 @@ slowest 2.8 seconds, on desktop and phone.
 | Player queue | Queue in mock and league drafts | ✅ |
 | Strategy page: settings, team needs, recommended targets, positional depth | **Draft strategy** section: your strategies, the one used in your next mock draft, an editor and the strategy lab; team needs and targets stay in the draft coach | ✅ |
 | Saved named strategies with notes | Your own strategies (categories to chase and give up, favoured positions, strictness, durability, notes), kept with the account, used in mock drafts, league rooms, auctions and the lab | ✅ |
-| Queue modes: fixed order or adaptive | — | ⬜ |
+| Queue modes: fixed order or adaptive | Fixed or adaptive queue, plus what the app takes with nothing queued (coach's pick or best on the board) | ✅ |
 | In-draft approaches (balanced, best available, value, scarcity, roster-aware) | Strategies cover similar ground; no separate approach selector | 🟡 |
 | Strategy fit indicator on players | The draft coach rates each suggestion 1 to 5 stars for fit with your roster and plan | 🟡 |
 | ➕ Test a strategy over whole simulated seasons | Strategy lab | ➕ |
 
 | ➕ Strategy lab: compare strategies over repeated simulated seasons, in both scoring formats and in snake and auction drafts, with roster construction, margins of error and explanations | | ➕ |
 
-**Parity: about 75%** (was 40%). Queue modes (fixed or adaptive) are the main gap left.
+**Parity: about 90%** (was 40%).
 
 ## 4. Draft recommendations and AI help in the draft
 
@@ -133,10 +133,10 @@ slowest 2.8 seconds, on desktop and phone.
 | Give and get builder with a verdict | Lineup-value verdict for both sides; category changes in category leagues | ✅ |
 | Legality check | Refuses a trade that leaves a roster unable to fill its slots (Baseball only warns) | ✅ |
 | Propose, accept, decline, counter, cancel, expire | Propose, accept, decline, counter, cancel; offers expire after three days | ✅ |
-| Choice of deadline (none, 24 h, 48 h, 7 days) | A fixed three days | 🟡 |
+| Choice of deadline (none, 24 h, 48 h, 7 days) | 1, 2, 3 or 7 days per offer, and the time left shown on each offer | ✅ |
 | Trade ideas generator ("trade with X: why, what you gain, risk") | One-for-one ideas with each team: what you gain, what it does for them, why, and whether they would likely accept; one click to propose. In a practice season, "would accept" is exactly the computer teams' rule | ✅ |
 | Two-sided verdict card design and detailed calculation | Verdict card and a two-sided trade card with each side's change, also on offers you receive | ✅ |
-| Trade history and alerts | In league news; no alert | 🟡 |
+| Trade history and alerts | League news, plus an alert at the top of the league and a pop-up for each new offer; the commissioner is alerted to trades waiting for review | ✅ |
 | ➕ Commissioner review with a veto window | Baseball has no veto | ➕ |
 | ➕ Computer teams answer trade offers on their merits | Practice season | ➕ |
 | ➕ Computer teams offer you trades | At most one a week, only when it clearly helps them and costs you little | ➕ |
@@ -166,7 +166,7 @@ slowest 2.8 seconds, on desktop and phone.
 | Remove a member before the draft | Commissioner tools: remove, or make commissioner (Baseball can only revoke invitations) | ✅ |
 | Act for an unclaimed team during the season (lineups, waivers, trades) | Sets an absent manager's best lineup; waivers and trades stay with the manager | 🟡 |
 | Rule-change workflow (announce, discuss, confirm) | — | ⬜ |
-| Chat moderation | — | ⬜ |
+| Chat moderation | The commissioner can delete league talk (never private messages) | ✅ |
 
 **Parity: about 70%** (was 65%).
 
@@ -189,8 +189,8 @@ slowest 2.8 seconds, on desktop and phone.
 | Season calendar | Automatic, from the NBA calendar; estimated dates are labelled | ✅ |
 | League discussion | League talk | ✅ |
 | Saved with the account | ✅ | ✅ |
-| Notifications and alerts (trade offers, invitations) | Invitation inbox only | 🟡 |
-| Command Center "recent work" cards for fantasy | — | ⬜ |
+| Notifications and alerts (trade offers, invitations) | Invitation inbox, trade offer and review alerts | ✅ |
+| Command Center "recent work" cards for fantasy | Milestones for drafts, strategies, the lab, leagues, lineups, trades, AMI and the practice season, reported once each with safe fields only | ✅ |
 | ➕ Practice season against computer teams, played to a champion | Baseball has nothing like it | ➕ |
 | ➕ Playoff race: clinched and eliminated teams marked in the standings | | ➕ |
 
@@ -254,11 +254,9 @@ commissioner tools, section buttons on phones and shortcut chips.
 
 Still to do, in order of value:
 
-1. **Queue modes** (fixed order or adaptive) in the draft queue.
-2. **Trade offers:** a choice of deadline, and alerts for new offers.
-3. **Draft room details:** private messages and a reset timer for the commissioner.
-4. **Mock draft extras:** "what if" board editing and best and worst picks in the lab.
-5. **Commissioner:** the rule-change workflow (announce, discuss, confirm).
+1. **Mock draft extras:** "what if" board editing and best and worst picks in the lab.
+2. **Commissioner:** the rule-change workflow (announce, discuss, confirm) and acting for an absent team on
+   waivers and trades.
 
 ## What needs outside decisions (not code)
 

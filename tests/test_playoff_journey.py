@@ -1,7 +1,7 @@
 """A Knicks fan through the recorded 2026 playoffs, from the first round to the title, on the real pages."""
 
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -18,10 +18,32 @@ CODE = ("import streamlit as st\nfrom companion.ui import render_page\n"
         "render_page(st, st.session_state.get('page', 'My Team Today'))")
 
 
+class MorningOf:
+    """The recorded 2025-26 season as it stood on the morning of ``day``: games from that day on have not been
+    played yet, and the standings are worked out from the results so far."""
+
+    def __init__(self, base, day: str):
+        self.base, self.day = base, date.fromisoformat(day)
+        self.offers = {o for o in base.offers if o not in ("standings", "scoreboard")}
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    def schedule(self, season):
+        games = self.base.schedule(season)
+        if season != "2025-26":
+            return games
+        return [g if g["date"] < self.day else
+                {**g, "status": "scheduled", "period": 0, "clock_seconds": None,
+                 "home": {**g["home"], "score": None, "periods": []},
+                 "away": {**g["away"], "score": None, "periods": []}} for g in games]
+
+
 def at(day: str):
     base = provider()
     noon = datetime.fromisoformat(day).replace(hour=16, tzinfo=timezone.utc).timestamp()
-    return DataHub(base.games, base.players, pause=0, clock=lambda: noon)
+    games = MorningOf(base.games, day)
+    return DataHub(games, base.players, pause=0, clock=lambda: noon)
 
 
 def page_text(app):
