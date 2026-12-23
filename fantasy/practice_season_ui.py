@@ -55,6 +55,10 @@ def start_button(st: Any, where: Any, entry: dict, source: DataHub, key: str = "
     if estimated:
         league["calendar_estimated"] = True
     ps.begin(st.session_state, league)
+    from hoops_core.activity import milestone
+
+    milestone(st, "fantasy", "practice_started", "Started a practice season against computer teams",
+              once=league["id"], metrics={"teams": len(league["teams"])}, resume="practice")
     st.session_state[VIEW] = "practice"
     st.success("Your practice season is ready. Open Leagues to set your first lineup."
                + (" Its dates are estimated until the NBA calendar loads." if estimated else ""))
@@ -166,6 +170,10 @@ def _play_ahead(st: Any, store: ps.SessionStore, league: dict, s: PracticeScreen
             st.caption(f"Simulated so far: week{'s' if len(done) > 1 else ''} {_spans(done)}.")
 
 
+def _ord(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
 def _season_tiles(st: Any, league: dict, s: "PracticeScreen") -> None:
     """Where the season stands, keeping real and simulated weeks apart."""
     from fantasy import look
@@ -228,6 +236,16 @@ def render(st: Any, source: DataHub, totals: list[dict]) -> bool:
         league = _bring_up_to_date(s, league)  # before the controls, so they show the season as it now stands
     if s.today > s.real_today:
         st.caption(f"Season date: {_day(s.today.isoformat())} (played ahead of the NBA calendar).")
+    if league["status"] == lg.COMPLETE and league.get("champion"):
+        from hoops_core.activity import milestone
+
+        mine = league["members"][YOU.id]["team"]
+        place = next(r["rank"] for r in lg.standings(league) if r["team"] == mine)
+        won = league["champion"] == mine
+        milestone(st, "fantasy", "practice_completed",
+                  "Won a practice season" if won else f"Finished a practice season ({_ord(place)})",
+                  once=league["id"], metrics={"champion": won, "place": place,
+                                              "simulated": bool(league.get("simulated_weeks"))}, resume="practice")
     _season_tiles(st, league, s)
     _play_ahead(st, store, league, s)
     _league(s, league)

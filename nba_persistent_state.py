@@ -206,7 +206,7 @@ def apply_nba_session_defaults(st: Any) -> None:
 _ACCOUNT_KEY = "_hoops_account"
 # Everything basketball keeps about a person in the session, besides _PERSIST_KEYS.
 _PERSONAL_KEYS = ("fantasy_mock_draft", "fantasy_saved_drafts", "fantasy_practice_season", "fantasy_strategies",
-                  "fantasy_preferred_strategy", "fantasy_active_draft", "fantasy_section", "lab_result", "plan_editing", "fantasy_league_view", "fantasy_league_id", "fantasy_note", "ami_said", "ami_where", "live_center_game",
+                  "fantasy_preferred_strategy", "fantasy_active_draft", "_hoops_milestones", "fantasy_section", "lab_result", "plan_editing", "fantasy_league_view", "fantasy_league_id", "fantasy_note", "ami_said", "ami_where", "live_center_game",
                   "hoops_ai_used", "_suite_activity_sig")
 _PERSONAL_PREFIXES = ("companion_", "ai_", "climb_", "mock_", "room_", "lineup_", "fa_", "tr_", "trade_", "talk_",
                       "lab_", "plan_")

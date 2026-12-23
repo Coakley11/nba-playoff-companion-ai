@@ -132,6 +132,15 @@ def game_swings(schedule: Sourced, game_ids: list[str]) -> dict:
         return _swings[key]
 
 
+def _milestone(st: Any, event: str, summary: str, once: str, team: str, resume: str, status: str = "",
+               page: str = TODAY) -> None:
+    """A Playoff Companion milestone for the Command Center: once per thing a session, public team names only."""
+    from hoops_core.activity import milestone
+
+    milestone(st, "companion", event, summary, once=once, resume=resume, page=page,
+              metrics={"team": teams.TEAMS.get(team, {}).get("name", ""), **({"status": status} if status else {})})
+
+
 def _look():
     from fantasy import look
 
@@ -376,6 +385,8 @@ def render_bracket(st: Any, schedule: Sourced, standings: Sourced, team: str) ->
     if team and odds.get(team, [0] * 4)[3] > 0 and st.toggle("Show my rooting guide", key="companion_rooting",
                                                              help="Which results elsewhere help your title chance most."):
         _render_rooting(st, schedule, standings, team)
+        _milestone(st, "rooting_guide", f"Checked the rooting guide for the {teams.nickname(team)}",
+                   f"{team}:{len(games)}", team, "standings", page=STANDINGS)
 
 
 _rooting: dict = {}
@@ -627,6 +638,8 @@ def render_team_today(st: Any, source: DataHub) -> None:
         return
     profile = load_profile(st)
     _pick_team(st, profile)
+    _milestone(st, "team_today", f"Followed the {teams.nickname(profile.team)} on My Team Today",
+               f"{profile.team}:{eastern_today(source.now())}", profile.team, "today")
 
     @st.fragment(run_every=LIVE_REFRESH_SECONDS)
     def live_block() -> None:
@@ -676,6 +689,10 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
     known.sort(key=lambda g: (not facts.involves(g, team), order[g["status"]], g["game_id"]))
     by_id = {g["game_id"]: g for g in known}
     chosen = st.selectbox("Game", list(by_id), key="live_center_game", format_func=lambda i: _pick_label(by_id[i], team))
+    g0 = by_id[chosen]
+    _milestone(st, "live_game", f"Followed {teams.nickname(g0['away']['tricode'])} at "
+               f"{teams.nickname(g0['home']['tricode'])} in the Live Game Center", chosen, team, "live",
+               status=g0["status"], page=LIVE)
     if board.stale:
         st.warning(f"These scores are from {age_text(board)}. Games in progress have moved on since.")
     games = briefing.merge_board(schedule.data or [], board.data)

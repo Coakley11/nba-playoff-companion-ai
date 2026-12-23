@@ -451,7 +451,8 @@ def process_waivers(league: dict, players: dict, now: float) -> int:
 
 # --- trades -----------------------------------------------------------------------------------------------
 
-def propose_trade(league: dict, user: str, to_team: str, give: list[str], get: list[str], now: float) -> str:
+def propose_trade(league: dict, user: str, to_team: str, give: list[str], get: list[str], now: float,
+                  days: int = 3) -> str:
     team = _member_team(league, user)
     _in_season(league)
     if to_team not in league["teams"] or to_team == team:
@@ -460,21 +461,29 @@ def propose_trade(league: dict, user: str, to_team: str, give: list[str], get: l
         raise LeagueError("A trade needs at least one player from each side.")
     if set(give) - set(league["rosters"][team]) or set(get) - set(league["rosters"][to_team]):
         raise LeagueError("Every player must be on the team trading them.")
+    if days not in OFFER_DAYS:
+        raise LeagueError("Choose how long the offer stays open: " + ", ".join(f"{d} days" for d in OFFER_DAYS) + ".")
     offer = {"id": _id("tr"), "from": team, "to": to_team, "give": list(give), "get": list(get), "status": "open",
-             "at": now}
+             "at": now, "expires": now + days * 86400}
     league["trades"].append(offer)
     _log(league, now, f"{_team_name(league, team)} sent you a trade offer.", [league["teams"][to_team]["owner"]])
     return offer["id"]
 
 
-TRADE_DAYS = 3  # an unanswered offer expires, as in Baseball Explorer
+TRADE_DAYS = 3  # an unanswered offer expires, as in Baseball Explorer, unless the sender chose another deadline
+OFFER_DAYS = (1, 2, 3, 7)
+
+
+def expires_at(offer: dict) -> float:
+    """When an open offer closes: the deadline chosen when it was sent (offers from before deadlines: three days)."""
+    return offer.get("expires") or offer["at"] + TRADE_DAYS * 86400
 REVIEW_HOURS = 48  # an accepted trade the commissioner has not reviewed goes through after this
 
 
 def expire_trades(league: dict, now: float) -> None:
     """Close offers nobody answered in time, and complete reviewed trades whose review time has run out."""
     for t in league["trades"]:
-        if t["status"] == "open" and now - t["at"] > TRADE_DAYS * 86400:
+        if t["status"] == "open" and now > expires_at(t):
             t["status"] = "expired"
         elif t["status"] == "review" and now - t["accepted_at"] > REVIEW_HOURS * 3600:
             _complete_trade(league, t, now, "went through: the review time ended")
@@ -483,7 +492,7 @@ def expire_trades(league: dict, now: float) -> None:
 def _open_trade(league: dict, trade_id: str, now: float | None = None) -> dict:
     """The offer, if it can still be answered. Checks expiry without changing anything (expire_trades records it)."""
     offer = next((t for t in league["trades"] if t["id"] == trade_id), None)
-    if not offer or offer["status"] != "open" or (now is not None and now - offer["at"] > TRADE_DAYS * 86400):
+    if not offer or offer["status"] != "open" or (now is not None and now > expires_at(offer)):
         raise LeagueError("That offer is no longer open.")
     return offer
 
@@ -630,13 +639,14 @@ def review_trade(league: dict, actor: str, trade_id: str, approve: bool, now: fl
         _log(league, now, "The commissioner vetoed your trade.", owners)
 
 
-def counter_trade(league: dict, user: str, trade_id: str, give: list[str], get: list[str], now: float) -> str:
+def counter_trade(league: dict, user: str, trade_id: str, give: list[str], get: list[str], now: float,
+                  days: int = 3) -> str:
     """Answer an offer with a different one. The original closes as countered."""
     team = _member_team(league, user)
     offer = _open_trade(league, trade_id, now)
     if team != offer["to"]:
         raise LeagueError("Only the team that received this offer can counter it.")
-    new_id = propose_trade(league, user, offer["from"], give, get, now)
+    new_id = propose_trade(league, user, offer["from"], give, get, now, days)
     offer["status"] = "countered"
     next(t for t in league["trades"] if t["id"] == new_id)["counter_of"] = offer["id"]
     return new_id
@@ -749,16 +759,24 @@ def record_playoff_round(league: dict, scorer: Callable[[str, str], dict], now: 
 
 # --- talk and visibility ------------------------------------------------------------------------------------
 
-def post(league: dict, user: str, body: str, now: float) -> None:
+def post(league: dict, user: str, body: str, now: float, to: str | None = None) -> None:
+    """A message to the whole league, or (``to``) privately to one manager. Only the two of them see a private
+    message; the commissioner does not."""
     _member_team(league, user)
-    league["messages"].append({"id": _id("ms"), "user": user, "name": league["members"][user]["name"],
-                               "body": _text(body, "Message", 1000), "at": now})
+    if to is not None and (to not in league["members"] or to == user):
+        raise LeagueError("Choose another manager in this league.")
+    message = {"id": _id("ms"), "user": user, "name": league["members"][user]["name"],
+               "body": _text(body, "Message", 1000), "at": now}
+    if to is not None:
+        message["to"], message["to_name"] = to, league["members"][to]["name"]
+    league["messages"].append(message)
     league["messages"] = league["messages"][-500:]
 
 
 def delete_message(league: dict, user: str, message_id: str) -> None:
     found = next((m for m in league["messages"] if m["id"] == message_id), None)
-    if not found or user not in (found["user"], league["commissioner"]):
+    allowed = (found["user"],) if found and found.get("to") else (found["user"], league["commissioner"]) if found else ()
+    if not found or user not in allowed:  # the commissioner moderates league talk, not private messages
         raise LeagueError("You cannot delete that message.")
     league["messages"].remove(found)
 
@@ -771,6 +789,7 @@ def view_for(league: dict, user: str) -> dict:
     shown["trades"] = [t for t in league["trades"] if t["status"] == "accepted" or team in (t["from"], t["to"])
                        or (t["status"] == "review" and user == league["commissioner"])]
     shown["log"] = [e for e in league["log"] if e["users"] is None or user in e["users"]]
+    shown["messages"] = [m for m in league["messages"] if not m.get("to") or user in (m["user"], m["to"])]
     shown["lineups"] = {t: v for t, v in league["lineups"].items() if t == team}  # others see it once the week starts
     if user != league["commissioner"]:
         shown.pop("code")

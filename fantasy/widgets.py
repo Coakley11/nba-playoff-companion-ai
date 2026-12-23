@@ -56,3 +56,19 @@ def edit_queue(st: Any, free: list[dict], queue: list[str], key: str) -> list[st
     options = list(dict.fromkeys(saved + [p["id"] for p in matching(free, text)]))
     names = {i: label(by_id[i]) for i in options}
     return st.multiselect("Queue", options, default=saved, format_func=names.get, key=f"{key}_queue_{'-'.join(saved)}")
+
+
+def auto_choices(st: Any, draft: dict, team: str, key: str) -> tuple[str, str]:
+    """How the app picks when your clock runs out or it drafts for you: queue mode and what to take without one."""
+    from fantasy import draft as dr
+
+    mode_now = draft.get("queue_modes", {}).get(team, "fixed")
+    pref_now = draft.get("auto_prefs", {}).get(team, "coach")
+    with st.expander("⚙️ When the app picks for you", expanded=False):
+        a, b = st.columns(2)
+        mode = a.radio("From my queue, take", list(dr.QUEUE_MODES), index=list(dr.QUEUE_MODES).index(mode_now),
+                       format_func=dr.QUEUE_MODES.get, key=f"{key}_qmode")
+        pref = b.radio("With nobody usable queued, take", list(dr.AUTO_PREFS), index=list(dr.AUTO_PREFS).index(pref_now),
+                       format_func=dr.AUTO_PREFS.get, key=f"{key}_apref")
+        st.caption("Used when your clock runs out, or when the app drafts for you. Only you see these.")
+    return mode, pref

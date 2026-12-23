@@ -97,7 +97,7 @@ def due(league: dict, today: date, now: float) -> bool:
     computers = lg.computer_teams(league)
     if any(t["status"] == "open" and t["to"] in computers for t in league["trades"]):
         return True
-    if any((t["status"] == "open" and now - t["at"] > lg.TRADE_DAYS * 86400)
+    if any((t["status"] == "open" and now > lg.expires_at(t))
            or (t["status"] == "review" and now - t["accepted_at"] > lg.REVIEW_HOURS * 3600) for t in league["trades"]):
         return True
     return week >= 1 and (str(week) not in league["locked"] or league["scored"] < week - 1)

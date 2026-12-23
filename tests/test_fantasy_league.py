@@ -232,3 +232,38 @@ def test_the_commissioner_can_set_an_absent_managers_best_lineup():
     best = lg.best_lineup_for(g, "u0", team(g, 2), PLAYERS, 1)
     assert best and set(best) <= set(g["rosters"][team(g, 2)]) and g["lineups"][team(g, 2)] == best
     assert "commissioner set the best lineup for Team 2" in g["log"][-1]["text"]
+
+
+def test_private_messages_are_seen_only_by_the_two_managers():
+    g = drafted()
+    lg.post(g, "u1", "Want to swap guards?", 1, to="u2")
+    lg.post(g, "u3", "Good luck all", 2)
+    for user, sees_private in (("u1", True), ("u2", True), ("u3", False), ("u0", False)):  # u0 is commissioner
+        bodies = [m["body"] for m in lg.view_for(g, user)["messages"]]
+        assert ("Want to swap guards?" in bodies) == sees_private and "Good luck all" in bodies
+    private = next(m for m in g["messages"] if m.get("to"))
+    assert private["to_name"] == "User 2"
+    refused(g, lg.post, "u1", "to myself", 3, "u1")
+    refused(g, lg.post, "u1", "to a stranger", 3, "nobody")
+    refused(g, lg.delete_message, "u0", private["id"])  # the commissioner does not moderate private messages
+    public = next(m for m in g["messages"] if not m.get("to"))
+    lg.delete_message(g, "u0", public["id"])  # but does moderate league talk
+    lg.delete_message(g, "u1", private["id"])
+    assert g["messages"] == []
+
+
+def test_an_offer_closes_at_the_deadline_its_sender_chose():
+    g = drafted()
+    day = 86400
+    short = lg.propose_trade(g, "u0", team(g, 1), ["p0"], ["p4"], 0, days=1)
+    long = lg.propose_trade(g, "u0", team(g, 2), ["p1"], ["p8"], 0, days=7)
+    refused(g, lg.propose_trade, "u0", team(g, 3), ["p2"], ["p12"], 0, 5)  # not one of the choices
+    assert lg.expires_at(next(t for t in g["trades"] if t["id"] == short)) == day
+    refused(g, lg.answer_trade, "u1", short, True, PLAYERS, day + 1)  # too late
+    lg.expire_trades(g, 2 * day)
+    status = {t["id"]: t["status"] for t in g["trades"]}
+    assert status[short] == "expired" and status[long] == "open"
+    lg.answer_trade(g, "u2", long, True, PLAYERS, 6 * day)
+    assert {t["id"]: t["status"] for t in g["trades"]}[long] == "accepted"
+    old_style = {"at": 0}
+    assert lg.expires_at(old_style) == lg.TRADE_DAYS * day  # offers saved before deadlines existed
