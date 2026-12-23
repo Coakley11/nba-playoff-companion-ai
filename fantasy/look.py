@@ -394,7 +394,9 @@ def phone_nav(st: Any, key: str, options: list[str], current: str, on_pick: Any)
         on_pick(st.session_state[key])
 
     with st.container(key="hk_mnav"):
-        st.session_state[key] = current if current in options else options[0]
+        want = current if current in options else options[0]
+        if st.session_state.get(key) != want:  # only when it changes: setting it on every refresh redraws it
+            st.session_state[key] = want
         st.radio("Go to", options, horizontal=True, key=key, on_change=picked, label_visibility="collapsed")
 
 
