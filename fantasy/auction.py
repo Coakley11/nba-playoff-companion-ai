@@ -184,7 +184,21 @@ def willing(draft: dict, team_id: str, player_id: str) -> int:
     # Spend faster when holding more money than spots need, slower when short.
     per_spot = draft["budgets"][team_id] / max(1, spots_left(draft, team_id))
     pace = min(1.3, max(0.7, per_spot / max(1.0, draft["settings"]["auction_budget"] / len(draft["settings"]["slots"]))))
-    return max(0, min(max_bid(draft, team_id), int(math.floor(fair * _jitter(team_id, player_id) * pace))))
+    return max(0, min(max_bid(draft, team_id), int(math.floor(fair * _jitter(team_id, player_id) * pace
+                                                              * taste(draft, team_id, player)))))
+
+
+def taste(draft: dict, team_id: str, player: dict) -> float:
+    """How much more (or less) this team's draft strategy makes it want a player: 0.5 to 1.5 times the fair
+    price. Balanced teams, and drafts without strategies, pay the fair price."""
+    from fantasy.strategy import BALANCED, plan_value
+
+    plan = draft.get("strategies", {}).get(team_id, BALANCED)
+    if plan == BALANCED:
+        return 1.0
+    settings = Settings.from_state(draft["settings"])
+    shift = plan_value(player, plan, settings, draft.get("custom_strategies")) - player["value"]
+    return min(1.5, max(0.5, 1 + shift / max(2.0, abs(player["value"]))))
 
 
 def _computers_respond(draft: dict, now: float) -> None:

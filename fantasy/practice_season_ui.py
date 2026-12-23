@@ -58,6 +58,10 @@ def start_button(st: Any, where: Any, entry: dict, source: DataHub, key: str = "
     st.session_state[VIEW] = "practice"
     st.success("Your practice season is ready. Open Leagues to set your first lineup."
                + (" Its dates are estimated until the NBA calendar loads." if estimated else ""))
+    from fantasy import look
+    from fantasy.ui import go
+
+    look.shortcuts(where, [("🏆 Open my practice season", lambda: go(st, "Leagues"))], f"season_{key}")
 
 
 def _calendar(st: Any, store: ps.SessionStore, league: dict, source: DataHub) -> dict:
@@ -141,8 +145,11 @@ def _play_ahead(st: Any, store: ps.SessionStore, league: dict, s: PracticeScreen
         return
     week = season.current_week(league, s.today)
     total = len(league["schedule"]) + season._rounds(Settings.from_state(league["settings"]))
+    from fantasy import look
+
     with st.container(border=True):
-        st.markdown("**Play ahead of the NBA calendar**")
+        look.section(st, "league", "⏩", "Play ahead of the NBA calendar",
+                     "Finish a week, or play the whole season to a champion. Unplayed weeks are simulated.")
         st.caption("Weeks the NBA has already played are scored from real games. To play the rest of your season "
                    "now, play ahead: weeks the NBA has not played yet are **simulated** from each player's per-game "
                    "averages, with game-to-game variation and missed games, and are labelled as simulated. Set your "

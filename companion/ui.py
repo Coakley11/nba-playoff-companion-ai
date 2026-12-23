@@ -207,6 +207,26 @@ def _scoreboard(st: Any, game: dict, team: str, home_prob: float | None = None) 
                       home_prob if game["status"] != "final" else None, note)
 
 
+def _glance(trail: list[dict], game: dict, side: str) -> list[tuple[str, str]]:
+    """The game at a glance, as chips: lead changes, each side's biggest lead, and a run in progress (green when it
+    helps the team you are following, amber when it hurts)."""
+    if len(trail) < 2:
+        return []
+    home, away = game["home"]["tricode"], game["away"]["tricode"]
+    nick = teams.nickname
+    home_lead, away_lead = game_story.largest_leads(trail)
+    out = [(f"{briefing.plural(game_story.lead_changes(trail), 'lead change')}", "info")]
+    if home_lead:
+        out.append((f"Biggest lead: {nick(home)} {home_lead}", "good" if home == side else "info"))
+    if away_lead:
+        out.append((f"Biggest lead: {nick(away)} {away_lead}", "good" if away == side else "info"))
+    run = game_story.active_run(trail) if game["status"] == "live" else None
+    if run:
+        who = home if run["side"] == "home" else away
+        out.append((f"{nick(who)} on a {run['points']}-0 run", "good" if who == side else "warn"))
+    return out
+
+
 def _render_tonight(st: Any, schedule: Sourced, board: Sourced, team: str) -> list[str]:
     """Other games today that measurably change your team's playoff chances, and who to root for in each."""
     today = [g for g in (board.data or []) if g["status"] != "final" and not facts.involves(g, team)
@@ -320,19 +340,37 @@ def render_bracket(st: Any, schedule: Sourced, standings: Sourced, team: str) ->
     rows = bracket.bracket_rows(games, standings.data)
     if not rows:
         return
-    st.markdown("#### Playoff bracket")
-    st.dataframe([{"": "★" if team in r["teams"] else "", "Round": bracket.ROUNDS[r["round"]],
-                   "Series": f"{teams.nickname(r['teams'][0])} vs {teams.nickname(r['teams'][1])}",
-                   "Where it stands": r["state"],
-                   "Chance for the side ahead": playoff_odds.percent(r["chance"]) if r["chance"] is not None else ""}
-                  for r in sorted(rows, key=lambda r: (-r["round"], r["conference"]))], hide_index=True, width="stretch")
+    look = _look()
+    look.section(st, "insights", "🏆", "Playoff bracket", "Every series by round; your team's series is outlined.")
+    for rnd in sorted({r["round"] for r in rows}, reverse=True):
+        st.markdown(f"**{bracket.ROUNDS[rnd]}**")
+        look.series_cards(st, [{"teams": r["teams"], "names": tuple(teams.nickname(t) for t in r["teams"]),
+                                "wins": r["wins"], "winner": r["winner"], "mine": team in r["teams"],
+                                "note": r["state"] + (f" · {playoff_odds.percent(r['chance'])} chance for the "
+                                                      f"{teams.nickname(r['leader'])} ({wp.LABEL.lower()})"
+                                                      if r["chance"] is not None and r["wins"][0] != r["wins"][1]
+                                                      else "")}
+                               for r in sorted((r for r in rows if r["round"] == rnd), key=lambda r: r["conference"])])
     odds = round_odds(schedule, standings)
-    if odds:
-        alive = sorted(((v, t) for t, v in odds.items() if v[3] > 0), reverse=True)
-        st.dataframe([{"": "★" if t == team else "", "Team": teams.nickname(t),
-                       "Second round": playoff_odds.percent(v[0]), "Conference finals": playoff_odds.percent(v[1]),
-                       "Finals": playoff_odds.percent(v[2]), "Title": playoff_odds.percent(v[3])} for v, t in alive],
-                     hide_index=True, width="stretch")
+    alive = sorted(((v, t) for t, v in odds.items() if v[3] > 0), reverse=True) if odds else []
+    if alive:
+        look.section(st, "insights", "🥇", "Championship chances", f"{wp.LABEL}, simulated from the bracket as it stands.")
+        look.ranked_list(st, [{"rank": i, "title": teams.TEAMS[t]["name"], "mine": t == team,
+                               "detail": f"Finals {playoff_odds.percent(v[2])} · conference finals "
+                                         f"{playoff_odds.percent(v[1])}",
+                               "value": f"Title {playoff_odds.percent(v[3])}"} for i, (v, t) in enumerate(alive, 1)])
+    with st.expander("The bracket and chances as tables"):
+        st.dataframe([{"": "★" if team in r["teams"] else "", "Round": bracket.ROUNDS[r["round"]],
+                       "Series": f"{teams.nickname(r['teams'][0])} vs {teams.nickname(r['teams'][1])}",
+                       "Where it stands": r["state"],
+                       "Chance for the side ahead": playoff_odds.percent(r["chance"]) if r["chance"] is not None else ""}
+                      for r in sorted(rows, key=lambda r: (-r["round"], r["conference"]))], hide_index=True,
+                     width="stretch")
+        if alive:
+            st.dataframe([{"": "★" if t == team else "", "Team": teams.nickname(t),
+                           "Second round": playoff_odds.percent(v[0]), "Conference finals": playoff_odds.percent(v[1]),
+                           "Finals": playoff_odds.percent(v[2]), "Title": playoff_odds.percent(v[3])} for v, t in alive],
+                         hide_index=True, width="stretch")
     st.caption(f"{wp.LABEL}: series chances from each team's season ratings and home court in the 2-2-1-1-1 format, "
                "simulated from the bracket as it stands. Estimates, not guarantees.")
     if team and odds.get(team, [0] * 4)[3] > 0 and st.toggle("Show my rooting guide", key="companion_rooting",
@@ -358,6 +396,9 @@ def _render_rooting(st: Any, schedule: Sourced, standings: Sourced, team: str) -
         st.caption("No other series changes your title chance by much right now.")
         return
     st.markdown(f"**Rooting guide for the {nick(team)}**: your title chance is {playoff_odds.percent(guide[0]['now'])} now.")
+    _look().ranked_list(st, [{"rank": i, "title": f"Root for the {nick(r['root_for'])}",
+                              "detail": f"over the {nick(next(t for t in r['teams'] if t != r['root_for']))}",
+                              "value": f"{r['swing'] * 100:+.1f} pts"} for i, r in enumerate(shown[:5], 1)])
     st.dataframe([{"Series": f"{nick(r['teams'][0])} vs {nick(r['teams'][1])}",
                    "Where it stands": "-".join(str(r["wins"].get(t, 0)) for t in r["teams"]),
                    "Root for": nick(r["root_for"]),
@@ -435,7 +476,10 @@ def _render_briefing(st: Any, source: DataHub, team: str, players: list[str]) ->
         _quarters(st, brief.game)
     _facts(st, [*brief.lines, *(x for x in (series_history_line(games, team),) if x),
                 *playoff_lines(schedule, standings, team)])
-    told_rooting = _render_tonight(st, schedule, d["board"], team) if schedule.ok else []
+    told_rooting = []
+    if brief.game and brief.mode in ("pregame", "live") and schedule.ok:
+        told_rooting += _render_stakes(st, schedule, brief.game, team, standings)
+    told_rooting += _render_tonight(st, schedule, d["board"], team) if schedule.ok else []
     if brief.keys:
         _look().section(st, "insights", "🔑", "What wins games for them this season")
         _facts(st, brief.keys)
@@ -547,9 +591,28 @@ _GUIDES = {
 }
 
 
+_PHONE = {TODAY: "Today", LIVE: "Live", STANDINGS: "Standings", LEGACY: "Legacy", "fantasy": "Fantasy"}
+
+
+def _phone_nav(st: Any, title: str) -> None:
+    """Baseball's section buttons for phones, where the sidebar is folded away."""
+    from hoops_core import navigation as nav
+
+    def move(choice: str) -> None:
+        page = next(k for k, v in _PHONE.items() if v == choice)
+        if page == "fantasy":
+            st.session_state[nav.KEY] = nav.FANTASY
+        else:
+            st.session_state[nav.PAGE_KEY] = page
+
+    options = [v for k, v in _PHONE.items() if k != "fantasy" or nav.FANTASY in nav.available()]
+    _look().phone_nav(st, "companion_mnav", options, _PHONE.get(title, options[0]), move)
+
+
 def _head(st: Any, icon: str, title: str) -> None:
     look = _look()
     look.styles(st)
+    _phone_nav(st, title)
     look.page_head(st, "insights", icon, "Playoff Companion", title, _SUBS.get(title, ""))
     if title in _GUIDES:
         look.quick_guide(st, _GUIDES[title])
@@ -622,12 +685,15 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
                            events=source.trail(chosen), focus=game, complete=schedule.ok)
     look = _look()
     _scoreboard(st, game, team if facts.involves(game, team) else "", brief.home_prob)
+    glance = _glance(source.trail(chosen), game, side) if game["status"] in ("live", "final") else []
+    if glance:
+        look.show_chips(st, glance)
     look.answer_card(st, f"For {teams.nickname(side)} fans", brief.headline, tone="info")
     _quarters(st, game)
     _facts(st, brief.lines)
     told = [brief.headline, *(line.text for line in brief.lines)]
     if game["status"] != "final":
-        told += _render_stakes(st, schedule, game, team)
+        told += _render_stakes(st, schedule, game, team, d["standings"])
     trail = source.trail(chosen)
     feed = game_feed.events(trail, teams.nickname(game["home"]["tricode"]), teams.nickname(game["away"]["tricode"]))
     if game["status"] == "live" and feed:
@@ -655,8 +721,41 @@ def _render_board(st: Any, source: DataHub, team: str) -> None:
             st.markdown(f"- {_game_label(g, team)}")
 
 
-def _render_stakes(st: Any, schedule: Sourced, game: dict, team: str) -> list[str]:
-    """What this regular-season game means for your team's playoff chances: your own game, or someone else's."""
+_stakes: dict = {}
+
+
+def _playoff_stakes(st: Any, schedule: Sourced, standings: Sourced, team: str) -> list[str]:
+    """During the playoffs: what your team's next game does to its series and title chances."""
+    key = (schedule.fetched_at, len(schedule.data or []), team)
+    with _odds_lock:
+        if key not in _stakes:
+            if len(_stakes) > 16:
+                _stakes.clear()
+            _stakes[key] = bracket.game_stakes(schedule.data or [], standings.data or [], team)
+        stake = _stakes[key]
+    if not stake:
+        return []
+    look, nick, opp = _look(), teams.nickname(team), teams.nickname(stake["opponent"])
+    look.section(st, "insights", "🎯", f"What this game means for the {nick}",
+                 f"{bracket.ROUNDS[stake['round']]} against the {opp}: series and title chances after each result.")
+    pct = playoff_odds.percent
+    look.tiles(st, [("Series now", "-".join(map(str, stake["now"])), f"{pct(stake['series_now'])} to win it"),
+                    (f"If the {nick} win", "-".join(map(str, stake["win"]["score"])),
+                     f"series {pct(stake['win']['series'])} · title {pct(stake['win']['title'])}"),
+                    (f"If the {nick} lose", "-".join(map(str, stake["loss"]["score"])),
+                     f"series {pct(stake['loss']['series'])} · title {pct(stake['loss']['title'])}")], "insights")
+    text = bracket.stakes_line(stake, nick, opp)
+    look.facts(st, [(text, True)])
+    return [text]
+
+
+def _render_stakes(st: Any, schedule: Sourced, game: dict, team: str, standings: Sourced | None = None) -> list[str]:
+    """What this game means for your team: in the playoffs its series and title chances, in the regular season its
+    playoff chances (your own game, or someone else's)."""
+    if game.get("type") == "playoffs":
+        if standings is not None and facts.involves(game, team):
+            return _playoff_stakes(st, schedule, standings, team)
+        return []
     swing = game_swings(schedule, [game["game_id"]]).get(game["game_id"])
     if not swing:
         return []
@@ -760,7 +859,7 @@ def render_legacy(st: Any, source: DataHub) -> None:
     recorded_banner(st, source)
     profile = load_profile(st)
     _pick_team(st, profile)
-    render_franchise_climb(st, profile.team, provider=source)
+    render_franchise_climb(st, profile.team, provider=source, standalone=False)
     render_history(st, profile.team)
 
 
@@ -781,15 +880,22 @@ def render_history(st: Any, team: str) -> None:
     s = history.summary(team)
     if not s:
         return
-    st.markdown("### Franchise history")
+    look = _look()
+    look.section(st, "insights", "📜", "Franchise history", "Every season in the archive.")
     nick = teams.nickname(team)
     titles = s["titles"]
-    st.markdown(
-        f"- {s['seasons']} seasons in the archive, {s['first']} to {s['last']}: {s['wins']:,}-{s['losses']:,} in the regular season.\n"
-        f"- Playoffs in {s['playoff_years']} of the {s['playoff_known']} seasons whose playoff games the archive has.\n"
-        f"- {briefing.plural(len(titles), 'championship')}" + (f": {', '.join(titles)}." if titles else ".") + "\n"
-        f"- Best season: {s['best'].label}, {s['best'].wins}-{s['best'].losses}. "
-        f"Hardest: {s['worst'].label}, {s['worst'].wins}-{s['worst'].losses}.")
+    look.tiles(st, [("Seasons", str(s["seasons"]), f"{s['first']} to {s['last']}"),
+                    ("Regular season", f"{s['wins']:,}-{s['losses']:,}", ""),
+                    ("Championships", str(len(titles)), ", ".join(titles[-3:]) if titles else ""),
+                    ("Best season", s["best"].label, f"{s['best'].wins}-{s['best'].losses}")], "insights")
+    look.facts(st, [
+        (f"{s['seasons']} seasons in the archive, {s['first']} to {s['last']}: {s['wins']:,}-{s['losses']:,} in the "
+         "regular season.", False),
+        (f"Playoffs in {s['playoff_years']} of the {s['playoff_known']} seasons whose playoff games the archive has.",
+         False),
+        (f"{briefing.plural(len(titles), 'championship')}" + (f": {', '.join(titles)}." if titles else "."), False),
+        (f"Best season: {s['best'].label}, {s['best'].wins}-{s['best'].losses}. "
+         f"Hardest: {s['worst'].label}, {s['worst'].wins}-{s['worst'].losses}.", False)])
     if len(s["names"]) > 1:
         st.caption("Also played as " + ", ".join(n for n in s["names"] if n != teams.TEAMS[team]["name"]) + ".")
     others = sorted(t for t in teams.TEAMS if t != team)
@@ -808,13 +914,19 @@ def render_history(st: Any, team: str) -> None:
     st.caption(note)
 
 
-def render_franchise_climb(st: Any, team_name: str, *, provider: DataHub | None = None) -> None:
-    """Official franchise totals: rank, who is next, how far away, and a head-to-head with any past player."""
+def render_franchise_climb(st: Any, team_name: str, *, provider: DataHub | None = None,
+                           standalone: bool = True) -> None:
+    """Official franchise totals: rank, who is next, how far away, and a head-to-head with any past player.
+    ``standalone``: drawn on a page that has not loaded the shared styles (the 2026 archive)."""
     team = teams.resolve(team_name)
     if not team:
         return
     source = provider or default_provider()
-    st.markdown("### Official franchise rankings")
+    look = _look()
+    if standalone:
+        look.styles(st)
+    look.section(st, "insights", "👑", "Official franchise rankings",
+                 "Where current players stand in franchise history, and who they pass next.")
     if not source.offers("franchise"):
         st.info("The current data source does not include franchise history.")
         return
@@ -832,11 +944,11 @@ def render_franchise_climb(st: Any, team_name: str, *, provider: DataHub | None 
         names = {r["player_id"]: r["name"] for r in active}
         pid = st.selectbox("Current player", list(names), key=f"climb_player_{team['tricode']}", format_func=names.get)
         me = legacy.climb(table.data, pid, stat)
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Franchise rank", f"No. {me['rank']}")
-        c2.metric(legacy.STATS[stat].capitalize(), f"{me['total']:,}", f"{me['per_game']:.1f} per game",
-                  delta_color="off", delta_arrow="off")
-        c3.metric("Share of the record", f"{me['share_of_record']:.0%}")
+        look.tiles(st, [("Franchise rank", f"No. {me['rank']}", f"{when.lower()} {legacy.STATS[stat]}"),
+                        (legacy.STATS[stat].capitalize(), f"{me['total']:,}", f"{me['per_game']:.1f} per game"),
+                        ("Share of the record", f"{me['share_of_record']:.0%}", ""),
+                        ("Next to pass", me["next"][0]["name"] if me["next"] else "Record holder",
+                         f"{me['next'][0]['needed']:,} to go" if me["next"] else "")], "insights")
         lines = [f"{me['name']} is No. {me['rank']} in franchise {when.lower()} {legacy.STATS[stat]} with "
                  f"{me['total']:,} in {me['games']} games."]
         for t in me["next"]:
@@ -844,8 +956,8 @@ def render_franchise_climb(st: Any, team_name: str, *, provider: DataHub | None 
             lines.append(f"{t['needed']:,} more to pass {t['name']} ({t['total']:,}, No. {t['rank']}){away}")
         if not me["next"]:
             lines.append(f"{me['name']} holds the franchise record.")
-        for text in lines[1:]:
-            st.markdown(f"- {text}")
+        look.answer_card(st, f"Legacy · {team['name']}", lines[0], tone="info")
+        look.facts(st, [(t, False) for t in lines[1:]])
         past = {r["player_id"]: r["name"] for r in legacy.leaderboard(table.data, "PTS")[:40] if r["player_id"] != pid}
         other = st.selectbox("Compare with", list(past), key=f"climb_versus_{team['tricode']}", format_func=past.get)
         rows = legacy.compare(table.data, pid, other)
@@ -853,10 +965,15 @@ def render_franchise_climb(st: Any, team_name: str, *, provider: DataHub | None 
         ai_block(st, f"Put {me['name']}'s place in {team['name']} history in perspective. Say clearly that rankings "
                  "are facts and greatness is a matter of opinion.",
                  lines + ["; ".join(f"{k}: {v}" for k, v in r.items() if v is not None) for r in rows], "ai_legacy")
-    st.markdown(f"#### All-time {when.lower()} leaders")
-    st.dataframe([{"Rank": r["rank"], "Player": r["name"], legacy.STATS[stat].capitalize(): r["total"],
-                   "Games": r["games"], "Current": "Yes" if r["active"] else ""} for r in board[:15]],
-                 hide_index=True, width="stretch")
+    look.section(st, "insights", "🏅", f"All-time {when.lower()} leaders",
+                 "Current players are highlighted.")
+    look.ranked_list(st, [{"rank": r["rank"], "title": r["name"], "mine": bool(r["active"]),
+                           "detail": f"{r['games']} games" + (" · current player" if r["active"] else ""),
+                           "value": f"{r['total']:,}"} for r in board[:10]])
+    with st.expander("Top 15 as a table"):
+        st.dataframe([{"Rank": r["rank"], "Player": r["name"], legacy.STATS[stat].capitalize(): r["total"],
+                       "Games": r["games"], "Current": "Yes" if r["active"] else ""} for r in board[:15]],
+                     hide_index=True, width="stretch")
     if since := legacy.RECORDED_SINCE.get(stat):
         st.caption(f"The league began recording {legacy.STATS[stat]} in {since}, so earlier players are missing.")
     freshness(st, {"franchise totals": table})

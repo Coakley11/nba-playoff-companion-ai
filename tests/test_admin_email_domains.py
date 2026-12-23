@@ -108,9 +108,12 @@ def test_basketball_state_does_not_pass_to_the_next_account():
     st = St(s)
     assert not start_clean_for_new_account(st)
     s.update(companion_profile={"team": "BOS"}, fantasy_saved_drafts=[1], fantasy_mock_draft={"x": 1}, ami_said=("q", []),
-             companion_team="BOS", unrelated="keep")
+             companion_team="BOS", unrelated="keep", fantasy_strategies={"my-x": {}},
+             fantasy_preferred_strategy="my-x", lab_result={"rows": []})
+    assert build_nba_disk_state(st)["fantasy_strategies"] == {"my-x": {}}  # kept with the account
     assert not start_clean_for_new_account(st) and s["companion_team"] == "BOS"
     suite_auth._apply_authenticated_user(s, {"id": "uid-b", "email": "bob@fan.example"})
     assert start_clean_for_new_account(st)
-    assert not {"companion_profile", "fantasy_saved_drafts", "fantasy_mock_draft", "ami_said", "companion_team"} & set(s)
+    assert not {"companion_profile", "fantasy_saved_drafts", "fantasy_mock_draft", "ami_said", "companion_team",
+                "fantasy_strategies", "fantasy_preferred_strategy", "lab_result"} & set(s)
     assert s["unrelated"] == "keep" and "companion_profile" not in build_nba_disk_state(st)

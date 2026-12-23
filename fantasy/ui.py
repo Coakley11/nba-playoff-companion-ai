@@ -11,7 +11,7 @@ from companion.ui import recorded_banner
 from fantasy import ami, auction, auction_ui, backend, draft_review, player_cards
 from fantasy import draft as dr
 from fantasy.rules import CATEGORIES, DEFAULT_SLOTS, POINTS, Settings
-from fantasy.strategy import STRATEGIES, choices
+from fantasy.strategy import STRATEGIES, choices, name_of, resolve
 from fantasy.trades import evaluate, lineup_value
 from fantasy.valuation import build_pool, team_profile
 from fantasy.widgets import choose_anyone, edit_queue
@@ -19,7 +19,17 @@ from hoops_core.provider import DataHub, default_provider
 from hoops_core.season import eastern_today, season_for
 
 DRAFT, SAVED = "fantasy_mock_draft", "fantasy_saved_drafts"
+ACTIVE = "fantasy_active_draft"
 ME = "me"
+SECTION = "fantasy_section"
+SECTIONS = ("Draft simulator", "Draft strategy", "Leagues", "Ask AMI", "Player rankings", "Trade analyzer",
+            "Saved drafts")
+
+
+def go(st: Any, section: str) -> None:
+    """Open another Fantasy section. Use from a button's on_click, before the section buttons are drawn again."""
+    if section in SECTIONS:
+        st.session_state[SECTION] = section
 MAX_SAVED = 20
 LABELS = {"FG3M": "3PM", "FG_PCT": "FG%", "FT_PCT": "FT%"}
 SCORING = {CATEGORIES: "Nine categories", POINTS: "Points"}
@@ -113,7 +123,8 @@ def _setup(st: Any, totals: list[dict]) -> None:
     box = st.container(border=True)
     with box:
         _setup_form(st, totals)
-    _lab(st, totals)
+    look.shortcuts(st, [("♟️ Strategies and strategy lab", lambda: go(st, "Draft strategy")),
+                        ("🗂️ Saved drafts", lambda: go(st, "Saved drafts"))], "setup")
 
 
 def _setup_form(st: Any, totals: list[dict]) -> None:
@@ -126,6 +137,14 @@ def _setup_form(st: Any, totals: list[dict]) -> None:
     scoring = b.selectbox("Scoring", list(SCORING), format_func=SCORING.get, key="mock_scoring")
     seat = c.number_input("Your pick" if kind == "snake" else "Your turn to put players up", 1, teams, 1, key="mock_seat")
     clock = d.selectbox("Seconds per pick", (30, 60, 90), index=1, key="mock_clock")
+    from fantasy import strategy_ui
+
+    mine = strategy_ui.saved(st)
+    plans = choices(Settings(scoring=scoring), mine)
+    want = strategy_ui.preferred(st)
+    plan = st.selectbox("Your strategy", plans, index=plans.index(want) if want in plans else 0, key="mock_plan_start",
+                        format_func=lambda k: name_of(k, mine),
+                        help="Set your default in Draft strategy. You can change it during the draft too.")
     if kind == "auction":
         st.caption("Teams take turns putting a player up; the highest bid when the clock runs out buys him. Each team "
                    "has $200 of virtual draft money and must keep $1 for every empty spot.")
@@ -139,62 +158,14 @@ def _setup_form(st: Any, totals: list[dict]) -> None:
         except dr.DraftError as exc:
             st.error(str(exc))
             return
-        if kind == "snake":
-            strategy_lab.give_styles(draft, settings)  # computer teams draft in different ways
+        strategy_lab.give_styles(draft, settings)  # computer teams draft (and bid) in different ways
+        if plan in mine:
+            dr.use_custom_strategy(draft, ME, plan, mine[plan])
+        else:
+            dr.set_strategy(draft, ME, plan)
         (auction.start if kind == "auction" else dr.start)(draft, time.time())
         st.session_state[DRAFT] = draft
         st.rerun()
-
-
-def _lab(st: Any, totals: list[dict]) -> None:
-    """Strategy lab: every chosen strategy drafts from the same seats and plays the same simulated seasons."""
-    from fantasy import look, strategy_lab
-
-    look.section(st, "draft", "🧪", "Strategy lab",
-                 "Which draft strategy wins most? Each one drafts against the computer teams, then plays full "
-                 "simulated seasons.")
-    teams = st.session_state.get("mock_teams", 10)
-    scoring = st.session_state.get("mock_scoring", CATEGORIES)
-    settings = Settings(scoring=scoring)
-    plans = choices(settings)
-    with st.container(border=True):
-        a, b = st.columns([3, 1])
-        picked = a.multiselect("Strategies to compare", plans, default=plans, key=f"lab_plans_{scoring}",
-                               format_func=lambda k: STRATEGIES[k]["name"])
-        runs = b.selectbox("Seasons each", (2, 3, 4, 6), index=1, key="lab_runs")
-        st.caption(f"Uses the draft settings above: {teams} teams, {SCORING[scoring].lower()} scoring. Your team "
-                   "is managed the way the computer teams are, so only the draft differs.")
-        if st.button("Run the strategy lab", key="lab_run", disabled=not picked):
-            bar = st.progress(0.0, text="Drafting and playing simulated seasons…")
-            rows = strategy_lab.run(build_pool(totals, settings, teams=teams), settings, teams, list(picked), runs,
-                                    lambda f: bar.progress(f, text="Drafting and playing simulated seasons…"))
-            bar.empty()
-            st.session_state["lab_result"] = {"teams": teams, "scoring": scoring, "runs": runs, "rows": rows}
-    _lab_result(st)
-
-
-def _lab_result(st: Any) -> None:
-    from fantasy import look
-
-    res = st.session_state.get("lab_result")
-    if not res or not res["rows"]:
-        return
-    best, teams = res["rows"][0], res["teams"]
-    look.answer_card(st, "Strategy lab · simulated",
-                     f"{best['name']} did best: average place {best['finish']:g} of {teams}.",
-                     f"{res['runs']} simulated seasons per strategy, {teams} teams, "
-                     f"{SCORING[res['scoring']].lower()} scoring. Simulated games, not real NBA results.", "good")
-    look.ranked_list(st, [{"rank": i, "title": r["name"],
-                           "detail": f"Playoffs {r['playoffs']:.0%} · titles {r['titles']} · "
-                                     f"average record {r['wins']:g}–{r['losses']:g}",
-                           "value": f"{r['finish']:g}"} for i, r in enumerate(res["rows"], 1)])
-    st.caption("Ranked by average place (lower is better). Every lab game is simulated from each player's per-game "
-               "averages, with game-to-game variation and missed games.")
-    with st.expander("Every simulated season"):
-        st.dataframe([{"Strategy": r["name"], "Draft seat": s["seat"], "Place": s["rank"],
-                       "Record": f"{s['W']}–{s['L']}" + (f"–{s['T']}" if s["T"] else ""),
-                       "Playoffs": "Yes" if s["playoffs"] else "No", "Champion": "Yes" if s["champion"] else ""}
-                      for r in res["rows"] for s in r["seasons"]], hide_index=True, width="stretch")
 
 
 def _recover(st: Any, totals: list[dict]) -> None:
@@ -314,14 +285,14 @@ def _live(st: Any, draft: dict, source: DataHub | None = None) -> None:
     if draft["status"] == dr.PAUSED:
         return
 
-    plans = choices(Settings.from_state(draft["settings"]))
-    current = draft["strategies"].get(ME, "balanced")
-    plan = st.selectbox("Your strategy", plans, index=plans.index(current), key="mock_strategy",
-                        format_func=lambda k: STRATEGIES[k]["name"])
-    if plan != current:
-        dr.set_strategy(draft, ME, plan)
+    from fantasy import strategy_ui
+
+    plans, at, mine, apply = strategy_ui.draft_choice(st, draft, ME, Settings.from_state(draft["settings"]))
+    plan = st.selectbox("Your strategy", plans, index=at, key="mock_strategy", format_func=lambda k: name_of(k, mine))
+    if plan != plans[at]:
+        apply(draft, plan)
         st.rerun()
-    st.caption(STRATEGIES[plan]["about"])
+    st.caption(resolve(plan, mine)["about"])
     look.section(st, "draft", "🧠", "Draft coach", "The best fits for your roster and plan right now, and why.")
     advice = dr.recommend(draft, ME)
     for i, r in enumerate(advice):
@@ -483,11 +454,20 @@ def _auction_review(st: Any, draft: dict) -> None:
 def _saved(st: Any, totals: list[dict], source: DataHub | None = None) -> None:
     from fantasy import look
 
-    look.section(st, "draft", "🗂️", "Saved drafts", "Review a draft, grade it, or play a practice season with it.")
+    look.section(st, "draft", "🗂️", "Saved drafts", "Review a draft, grade it, export it, or play a practice season "
+                                                       "with it.")
     saved = st.session_state.get(SAVED) or []
     if not saved:
         st.caption("Finished mock drafts are saved here.")
+        look.shortcuts(st, [("🎯 Start a mock draft", lambda: go(st, "Draft simulator"))], "saved_empty")
         return
+    active = st.session_state.get(ACTIVE)
+    look.tiles(st, [("Saved drafts", str(len(saved)), ""),
+                    ("Finished", str(sum(not x.get("unfinished") for x in saved)), ""),
+                    ("Unfinished", str(sum(bool(x.get("unfinished")) for x in saved)), "continue any time"),
+                    ("Active draft", next((x.get("name") or x["saved_at"][:10] for x in saved
+                                           if x.get("id") and x.get("id") == active), "None"),
+                     "AMI can answer about it")], "draft")
     from fantasy.practice_mode import LABEL, is_practice
 
     def practice(i: int) -> bool:
@@ -527,6 +507,24 @@ def _saved(st: Any, totals: list[dict], source: DataHub | None = None) -> None:
         saved[i]["name"] = new_name.strip()
         st.session_state[SAVED] = saved
         st.rerun()
+    import csv
+    import io
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["Pick", "Team", "Player"] + (["Price"] if any("price" in p for p in saved[i]["picks"]) else []))
+    for p in saved[i]["picks"]:
+        writer.writerow([p["number"], teams[p["team_id"]], p["name"]] + ([p.get("price", "")] if "price" in p else []))
+    a, b = st.columns(2)
+    a.download_button("Download the picks (CSV)", out.getvalue().encode("utf-8"), key="mock_saved_csv",
+                      file_name=f"basketball-draft-{saved[i]['saved_at'][:10]}.csv", mime="text/csv")
+    if saved[i].get("id") and not saved[i].get("unfinished"):
+        if saved[i]["id"] == active:
+            b.markdown("✅ **Active draft**: Ask AMI can answer about it.")
+        elif b.button("Make this my active draft", key="mock_saved_active",
+                      help="Ask AMI then answers questions about this draft's teams."):
+            st.session_state[ACTIVE] = saved[i]["id"]
+            st.rerun()
     if st.button("Delete this draft", key="mock_saved_delete"):
         st.session_state[SAVED] = saved[:i] + saved[i + 1:]
         st.rerun()
@@ -607,6 +605,20 @@ def _ask(st: Any, source: DataHub, totals: list[dict]) -> None:
         others = {t["name"]: dr.roster(draft, t["id"]) for t in draft["teams"] if t["id"] != ME}
         contexts["Mock draft"] = ami.Context(Settings.from_state(draft["settings"]), draft["pool"],
                                              dr.roster(draft, ME), others, draft, ME)
+    active = next((x for x in st.session_state.get(SAVED) or [] if x.get("id") == st.session_state.get(ACTIVE)
+                   and not x.get("unfinished")), None)
+    if active:
+        from fantasy.practice_season import settings_of
+
+        rules = settings_of(active)
+        by_id = {p["id"]: p for p in build_pool(totals, rules, teams=len(active["teams"]), min_games=1)}
+
+        def roster_of(team_id: str) -> list[dict]:
+            return [by_id[p["player_id"]] for p in active["picks"] if p["team_id"] == team_id and p["player_id"] in by_id]
+
+        contexts[f"Active draft: {active.get('name') or active['saved_at'][:10]}"] = ami.Context(
+            rules, list(by_id.values()), roster_of(ME), {t["name"]: roster_of(t["id"]) for t in active["teams"]
+                                                       if t["id"] != ME})
     contexts["All players"] = ami.Context(Settings(), build_pool(totals, Settings()))
     where = st.selectbox("About", list(contexts), key="ami_where")
     with st.form("ami_form"):
@@ -656,6 +668,16 @@ def _dashboard(st: Any, totals: list[dict], practice: bool) -> None:
     else:
         line, note = "Start with a mock draft against computer teams.", "Then play a full practice season with your team."
     look.answer_card(st, "Your fantasy desk", line, note)
+    if draft and draft.get("status") != "complete":
+        nxt = ("🎯 Back to my draft", "Draft simulator")
+    elif season_league and not season_league["champion"]:
+        nxt = ("🏆 Open my practice season", "Leagues")
+    elif saved:
+        nxt = ("🗂️ Open saved drafts", "Saved drafts")
+    else:
+        nxt = ("🎯 Start a mock draft", "Draft simulator")
+    look.shortcuts(st, [(nxt[0], lambda: go(st, nxt[1])), ("♟️ Draft strategy", lambda: go(st, "Draft strategy"))],
+                   "home")
     top = totals and max(totals, key=lambda p: p.get("PTS", 0) / max(1, p.get("GP", 1)))
     look.tiles(st, [("Practice season", record, where if season_league and not season_league["champion"] else ""),
                     ("Saved drafts", str(len(saved)), ""),
@@ -685,11 +707,20 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
     from fantasy import look
 
     look.styles(st)
+
+    def leave(choice: str) -> None:
+        from hoops_core import navigation as nav
+
+        if choice == "NBA Companion":
+            st.session_state[nav.KEY] = nav.COMPANION
+
+    look.phone_nav(st, "fantasy_mnav", ["Fantasy", "NBA Companion"], "Fantasy", leave)
     look.page_head(st, "draft", "🏀", "Basketball Companion", "Fantasy Basketball",
                    "Draft, manage and play a fantasy basketball season: mock drafts, leagues and a practice season.")
     look.quick_guide(st, [
         "**Draft simulator**: start a snake or auction mock draft; the coach explains each pick.",
-        "**Strategy lab** (under the simulator): compare draft strategies over full simulated seasons.",
+        "**Draft strategy**: save your own strategies and compare them in the strategy lab over full simulated "
+        "seasons; the one you choose is used in your next mock draft.",
         "**Saved drafts**: play a practice season with a finished draft, or continue an unfinished one.",
         "**Leagues**: set your lineup, follow the matchup, add free agents, trade and play ahead to the playoffs.",
         "**Ask AMI**: questions about your draft, lineup or trades, answered from your own data."])
@@ -712,16 +743,19 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
     from fantasy import practice_mode as _pm
 
     _dashboard(st, totals.data, _pm.is_practice(p.get("player_id", "") for p in totals.data[:1]))
-    draft_tab, league_tab, ami_tab, ranks_tab, trade_tab, saved_tab = st.tabs(
-        ["Draft simulator", "Leagues", "Ask AMI", "Player rankings", "Trade analyzer", "Saved drafts"])
-    with draft_tab:
+    section = look.section_nav(st, SECTION, list(SECTIONS))
+    if section == "Draft simulator":
         current = st.session_state.get(DRAFT)
         if current:
             _live(st, current, source)
         else:
             _recover(st, totals.data)
             _setup(st, totals.data)
-    with ranks_tab:
+    elif section == "Draft strategy":
+        from fantasy import strategy_ui
+
+        strategy_ui.render(st, totals.data, lambda where: go(st, where))
+    elif section == "Player rankings":
         look.section(st, "players", "📊", "Player rankings", "Value per game for your scoring, best first.")
         scoring = st.radio("Scoring", list(SCORING), format_func=SCORING.get, horizontal=True, key="rank_scoring")
         ranked = build_pool(totals.data, Settings(scoring=scoring))
@@ -730,15 +764,17 @@ def render_fantasy_home(st: Any, *, provider: DataHub | None = None) -> None:
         _compare(st, ranked[:300])
         st.caption("Per-game averages so far this season, for players with at least five games. "
                    "The NBA lists only guard, forward and center, so guards count at both guard spots and forwards at both forward spots.")
-    with trade_tab:
+        look.shortcuts(st, [("⚖️ Trade analyzer", lambda: go(st, "Trade analyzer")),
+                            ("🎯 Draft simulator", lambda: go(st, "Draft simulator"))], "ranks")
+    elif section == "Trade analyzer":
         _trade(st)
-    with saved_tab:
+    elif section == "Saved drafts":
         _saved(st, totals.data, source)
-    with league_tab:
+    elif section == "Leagues":
         from fantasy import practice_season_ui
         from fantasy.league_ui import render_leagues
 
         if not practice_season_ui.render(st, source, totals.data):
             render_leagues(st, source, totals.data)
-    with ami_tab:
+    else:
         _ask(st, source, totals.data)

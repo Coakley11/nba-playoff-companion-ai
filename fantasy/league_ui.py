@@ -118,6 +118,8 @@ def render_leagues(st: Any, source: DataHub, totals: list[dict]) -> None:
         st.info(str(exc))
         return
     s = Screen(st, source, store, visitor, totals)
+    look.section(st, "league", "🏆", "Private leagues",
+                 "Draft live with friends, then play a season of weekly matchups, waivers, trades and playoffs.")
     _show_note(st)
     league_admin.register(s)
     league_admin.inbox(s)
@@ -133,7 +135,7 @@ def render_leagues(st: Any, source: DataHub, totals: list[dict]) -> None:
         chosen = st.selectbox("League", list(ids), key=CURRENT, format_func=lambda i: ids[i]["name"])
         _league(s, ids[chosen])
         st.divider()
-    with st.expander("Create or join a league", expanded=not ids):
+    with st.expander("➕ Create or join a league", expanded=not ids):
         league_admin.account_caption(s)
         _create(s)
         _join(s)
@@ -142,13 +144,17 @@ def render_leagues(st: Any, source: DataHub, totals: list[dict]) -> None:
 def _create(s: Screen) -> None:
     with s.st.form("league_create"):
         s.st.markdown("**Create a league**")
-        name = s.st.text_input("League name", max_chars=40)
-        team = s.st.text_input("Your team name", max_chars=40, key="create_team")
+        s.st.caption("1 · The league")
+        x, y = s.st.columns(2)
+        name = x.text_input("League name", max_chars=40)
+        team = y.text_input("Your team name", max_chars=40, key="create_team")
+        s.st.caption("2 · Teams, scoring and roster")
         a, b, c = s.st.columns(3)
         size = a.selectbox("Teams", (2, 4, 6, 8, 10, 12), index=3)
         mode = b.selectbox("Scoring", list(SCORING), format_func=SCORING.get)
         clock = c.selectbox("Seconds per pick", (30, 60, 90, 120), index=1)
         roster = s.st.selectbox("Roster", list(ROSTER_PRESETS), index=0)
+        s.st.caption("3 · Trades, waivers and the draft")
         review = s.st.checkbox("The commissioner reviews trades before they go through", value=False,
                                help=f"Agreed trades wait up to {lg.REVIEW_HOURS} hours for approval or a veto.")
         w, x = s.st.columns(2)
@@ -220,9 +226,17 @@ def _league(s: Screen, g: dict) -> None:
 
 def _lobby(s: Screen, g: dict) -> None:
     st, boss = s.st, g["commissioner"] == s.visitor.id
-    st.markdown(f"**{plain(g['name'])}**: {len(g['teams'])} of {g['size']} teams, "
-                f"{SCORING[g['settings']['scoring']].lower()}, {g['settings']['pick_seconds']} seconds a pick, "
-                f"top {g['settings']['playoff_teams']} make the playoffs.")
+    missing = g["size"] - len(g["teams"])
+    look.answer_card(st, f"{g['name']} · before the draft",
+                     "Everyone is in: the commissioner can open the draft room." if not missing else
+                     f"Waiting for {missing} more team{'s' if missing != 1 else ''}.",
+                     f"{SCORING[g['settings']['scoring']]}, {g['settings']['pick_seconds']} seconds a pick, "
+                     f"top {g['settings']['playoff_teams']} make the playoffs.", "good" if not missing else "info")
+    look.tiles(st, [("Teams", f"{len(g['teams'])} of {g['size']}", ""),
+                    ("Scoring", SCORING[g["settings"]["scoring"]], ""),
+                    ("Draft", "Auction" if g["settings"].get("draft_type") == "auction" else "Snake",
+                     f"{g['settings']['pick_seconds']} s a pick"),
+                    ("Playoffs", f"Top {g['settings']['playoff_teams']}", "")], "league")
     st.dataframe([{"Team": g["teams"][m["team"]]["name"], "Manager": m["name"],
                    "": "Commissioner" if u == g["commissioner"] else ""} for u, m in g["members"].items()],
                  hide_index=True, width="stretch")
@@ -239,6 +253,7 @@ def _lobby(s: Screen, g: dict) -> None:
         return
     st.markdown(f"Invitation code: **{g['code']}**")
     league_admin.invite_box(s, g)
+    league_admin.commissioner_tools(s, g)
     a, b, c = st.columns(3)
     if a.button("Open the draft room", type="primary", key="league_open_room"):
         try:
@@ -457,18 +472,20 @@ def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
         _room_action(s, g["id"], lambda d: dr.pick(d, team, pid, number, time.time()))
 
     a, b = st.columns(2, vertical_alignment="bottom")
-    plans = choices(settings)
-    current = draft["strategies"].get(team, "balanced")
-    plan = a.selectbox("Your strategy (private)", plans, index=plans.index(current), key="room_strategy",
-                       format_func=lambda k: STRATEGIES[k]["name"])
-    if plan != current:
-        _room_action(s, g["id"], lambda d: dr.set_strategy(d, team, plan))
+    from fantasy import strategy_ui
+    from fantasy.strategy import name_of, resolve
+
+    plans, at, mine, apply = strategy_ui.draft_choice(st, draft, team, settings)
+    plan = a.selectbox("Your strategy (private)", plans, index=at, key="room_strategy",
+                       format_func=lambda k: name_of(k, mine))
+    if plan != plans[at]:
+        _room_action(s, g["id"], lambda d: apply(d, plan))
         _again(st)
     away = next(t["auto"] for t in draft["teams"] if t["id"] == team)
     if b.toggle("Draft for me", value=away, key=f"room_auto_{away}") != away:
         _room_action(s, g["id"], lambda d: dr.set_auto(d, team, not away))
         _again(st)
-    st.caption(STRATEGIES[plan]["about"])
+    st.caption(resolve(plan, mine)["about"])
     from fantasy.ui import fit_stars
 
     look.section(st, "draft", "🧠", "Draft coach", "The best fits for your roster and plan right now, and why.")

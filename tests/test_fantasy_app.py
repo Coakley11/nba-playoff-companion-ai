@@ -111,6 +111,7 @@ def test_friends_draft_and_play_a_season_together(monkeypatch, tmp_path, where):
     def visit(name):
         at = AppTest.from_string(page, default_timeout=25)
         at.query_params["dev_user"] = name
+        at.session_state["fantasy_section"] = "Leagues"  # the user opens Leagues
         return at.run()
 
     def press(at, label):
@@ -171,6 +172,8 @@ def test_friends_draft_and_play_a_season_together(monkeypatch, tmp_path, where):
     talk.input("<b>hi</b> [x](http://bad)").run()
     press(bob, "Send")
     assert r"\<b\>hi\</b\> \[x\]" in said(cat.run())
+    cat.session_state["fantasy_section"] = "Ask AMI"  # Cat opens Ask AMI
+    cat.run()
     ask = next(t for t in cat.text_input if t.label == "Ask AMI")
     ask.input("what are my weak categories?")
     press(cat, "Ask")
@@ -230,6 +233,8 @@ def test_a_finished_mock_draft_becomes_a_practice_season(monkeypatch):
     assert len(saved) == 1 and not saved[0].get("unfinished")  # the finished draft replaced its autosaved copy
     app.button(key="season_from_finish").click().run()
     assert not app.exception
+    app.button(key="hk_go_season_finish_0").click().run()  # "Open my practice season"
+    assert app.session_state["fantasy_section"] == "Leagues"
     season = app.session_state["fantasy_practice_season"]["league"]
     (league,) = season.values()
     assert league["status"] == "active" and len(league["teams"]) == 8
@@ -264,7 +269,7 @@ def test_a_practice_season_can_be_played_ahead_to_a_champion(monkeypatch):
     for _ in range(13):
         click_a_pick(app)
     app.button(key="season_from_finish").click().run()
-    app.run()
+    app.button(key="hk_go_season_finish_0").click().run()
     board = next(str(m.value) for m in app.markdown if 'class="hk-lineup"' in str(m.value))
     assert board.count('class="hk-slot"') == 13  # ten starting slots and three on the bench
     assert any("lineup" in str(m.value) and "hk-answer" in str(m.value) for m in app.markdown)
@@ -318,6 +323,7 @@ def test_invite_a_manager_by_account_name(monkeypatch, tmp_path):
     def visit(name):
         at = AppTest.from_string(PAGE, default_timeout=30)
         at.query_params["dev_user"] = name
+        at.session_state["fantasy_section"] = "Leagues"  # the user opens Leagues
         return at.run()
 
     def press(at, label):
@@ -355,6 +361,7 @@ def test_a_points_league_can_be_created_with_its_own_point_values(monkeypatch, t
     monkeypatch.setenv("HOOPS_LEAGUE_DEV_USERS", "on")
     at = AppTest.from_string(PAGE, default_timeout=30)
     at.query_params["dev_user"] = "ann"
+    at.session_state["fantasy_section"] = "Leagues"
     at.run()
     next(t for t in at.text_input if t.label == "League name").input("Points")
     at.text_input(key="create_team").input("Aces")
@@ -384,6 +391,7 @@ def test_a_paused_league_draft_resumes_only_when_every_manager_is_back(monkeypat
     def visit(name):
         at = AppTest.from_string(PAGE, default_timeout=30)
         at.query_params["dev_user"] = name
+        at.session_state["fantasy_section"] = "Leagues"  # the user opens Leagues
         return at.run()
 
     def press(at, label):
@@ -417,17 +425,70 @@ def test_a_paused_league_draft_resumes_only_when_every_manager_is_back(monkeypat
 
 def test_the_strategy_lab_compares_strategies_on_the_page(monkeypatch):
     monkeypatch.setattr(pv, "_default", provider())
-    app = AppTest.from_string("import streamlit as st\nfrom fantasy.ui import render_fantasy_home\nrender_fantasy_home(st)",
-                              default_timeout=180)
+    app = AppTest.from_string(PAGE, default_timeout=240)
+    app.session_state["fantasy_section"] = "Draft strategy"
     app.run()
-    app.selectbox(key="mock_teams").select(8).run()
-    app.multiselect(key="lab_plans_categories").set_value(["balanced", "big_men"]).run()
+    app.multiselect(key="lab_plans").set_value(["balanced", "big_men"]).run()
+    app.multiselect(key="lab_kinds").set_value(["snake", "auction"]).run()
+    app.selectbox(key="lab_teams").select(8).run()
     app.selectbox(key="lab_runs").select(2).run()
+    assert any("8 simulated seasons" in str(c.value) for c in app.caption)  # 2 strategies x 2 draft types x 2 seats
     app.button(key="lab_run").click().run()
     assert not app.exception
     res = app.session_state["lab_result"]
-    assert res["teams"] == 8 and sorted(r["plan"] for r in res["rows"]) == ["balanced", "big_men"]
+    assert res["teams"] == 8 and res["seasons"] == 8 and len(res["rows"]) == 4
+    assert {(r["plan"], r["kind"]) for r in res["rows"]} == {(p, k) for p in ("balanced", "big_men")
+                                                              for k in ("snake", "auction")}
     assert all(s["complete"] and s["seat"] in (1, 8) for r in res["rows"] for s in r["seasons"])
     page = " ".join(str(m.value) for m in app.markdown)
-    assert "did best: average place" in page and page.count('class="hk-row') == 2
-    assert any("Simulated games, not real NBA results" in str(m.value) for m in app.markdown)
+    assert "did best: average place" in page and page.count('class="hk-row') == 4
+    assert "Strategy lab · simulated · 8 seasons" in page and "not a promise of real results" in page
+    assert "Big men: " in page  # each strategy explained
+
+
+def test_a_saved_strategy_is_used_in_the_next_mock_draft(monkeypatch):
+    monkeypatch.setattr(pv, "_default", provider())
+    app = AppTest.from_string(PAGE, default_timeout=60)
+    app.session_state["fantasy_section"] = "Draft strategy"
+    app.run()
+    form = next(t for t in app.text_input if t.label == "Name")
+    form.input("Punt FT%, big men")
+    next(m for m in app.multiselect if m.label == "Chase these categories").set_value(["REB", "BLK"])
+    next(m for m in app.multiselect if m.label.startswith("Give up these")).set_value(["FT_PCT"])
+    next(b for b in app.button if b.label == "Save the strategy").click().run()
+    assert not app.exception
+    plans = app.session_state["fantasy_strategies"]
+    (key,) = plans
+    assert plans[key]["favour"] == ("REB", "BLK") and plans[key]["ignore"] == ("FT_PCT",)
+    app.button(key=f"plan_use_{key}").click().run()
+    assert app.session_state["fantasy_preferred_strategy"] == key
+    app.button(key="hk_go_strategy_0").click().run()  # "Start a mock draft"
+    assert app.session_state["fantasy_section"] == "Draft simulator"
+    assert app.selectbox(key="mock_plan_start").value == key
+    app.selectbox(key="mock_teams").select(8).run()
+    app.button(key="mock_start").click().run()
+    draft = app.session_state["fantasy_mock_draft"]
+    assert not app.exception and draft["strategies"]["me"] == f"{key}@me"
+    assert draft["custom_strategies"][f"{key}@me"]["name"] == "Punt FT%, big men"
+    assert len({v for k, v in draft["strategies"].items() if k != "me"}) >= 3  # computers draft in different ways
+
+
+def test_saved_drafts_can_be_exported_and_one_made_active_for_ami(monkeypatch):
+    monkeypatch.setattr(pv, "_default", provider())
+    app = AppTest.from_string(PAGE, default_timeout=60).run()
+    app.selectbox(key="mock_teams").select(8).run()
+    app.button(key="mock_start").click().run()
+    for _ in range(13):
+        click_a_pick(app)
+    app.session_state["fantasy_section"] = "Saved drafts"
+    app.run()
+    assert not app.exception
+    page = " ".join(str(m.value) for m in app.markdown)
+    assert 'class="hk-tiles"' in page and "Active draft" in page
+    app.button(key="mock_saved_active").click().run()
+    saved = app.session_state["fantasy_saved_drafts"][0]
+    assert app.session_state["fantasy_active_draft"] == saved["id"]
+    app.session_state["fantasy_section"] = "Ask AMI"
+    app.run()
+    about = app.selectbox(key="ami_where")
+    assert any(o.startswith("Active draft: ") for o in about.options) and not app.exception

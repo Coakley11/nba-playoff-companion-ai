@@ -38,3 +38,18 @@ def test_your_own_game_says_what_a_win_and_a_loss_do():
     away_side = stakes.meaning(swing(home="BOS", away="NYK", knicks=(0.5, 0.6)), "NYK")
     assert away_side["if_root"] == 0.6 and away_side["if_not"] == 0.5
     assert stakes.rooting_today({"own": own}, "NYK") == []  # your own game is not "another game"
+
+
+def test_the_game_at_a_glance_takes_the_fans_side():
+    from companion.ui import _glance
+
+    trail = [{"home": h, "away": a, "period": 1, "clock_seconds": c}
+             for h, a, c in ((0, 0, 720), (5, 0, 600), (5, 8, 500), (5, 14, 400))]
+    game = {"status": "live", "home": {"tricode": "NYK"}, "away": {"tricode": "BOS"}}
+    chips = _glance(trail, game, "NYK")
+    assert ("1 lead change", "info") in chips
+    assert ("Biggest lead: Knicks 5", "good") in chips and ("Biggest lead: Celtics 9", "info") in chips
+    assert ("Celtics on a 14-0 run", "warn") in chips  # bad news for a Knicks fan
+    assert ("Celtics on a 14-0 run", "good") in _glance(trail, game, "BOS")
+    assert not any("run" in t for t, _ in _glance(trail, {**game, "status": "final"}, "NYK"))
+    assert _glance(trail[:1], game, "NYK") == []

@@ -134,6 +134,30 @@ CSS = """
 .hk-feed .e:before{content:"";position:absolute;left:-1.3rem;top:.62rem;width:10px;height:10px;border-radius:50%;
  background:var(--hk-c);border:2px solid #fff}
 .hk-feed .w{font-size:.74rem;font-weight:700;color:#5a6f82;letter-spacing:.03em}.hk-feed .x{color:#0b2540}
+.st-key-hk_nav [role="radiogroup"],.st-key-hk_mnav [role="radiogroup"]{gap:.35rem;flex-wrap:wrap}
+.st-key-hk_nav [data-testid="stRadioOption"],.st-key-hk_mnav [data-testid="stRadioOption"]{border:1px solid #dfe7ef;
+ border-radius:999px;padding:.22rem .8rem;background:#fff;margin:0}
+.st-key-hk_nav [data-testid="stRadioOption"] > div > div > div:first-child,
+.st-key-hk_mnav [data-testid="stRadioOption"] > div > div > div:first-child{display:none}
+.st-key-hk_nav [data-testid="stRadioOption"] p,.st-key-hk_mnav [data-testid="stRadioOption"] p{color:#0b2540;
+ font-size:.88rem}
+.st-key-hk_nav [data-testid="stRadioOption"][data-selected="true"]{background:#fff7ed;border-color:#b45309}
+.st-key-hk_nav [data-testid="stRadioOption"][data-selected="true"] p{color:#b45309;font-weight:700}
+.st-key-hk_mnav [data-testid="stRadioOption"][data-selected="true"]{background:#f0fdfa;border-color:#0f766e}
+.st-key-hk_mnav [data-testid="stRadioOption"][data-selected="true"] p{color:#0f766e;font-weight:700}
+.st-key-hk_nav{border-bottom:1px solid #eef2f6;padding-bottom:.5rem;margin-bottom:.4rem}
+@media (min-width:641px){.st-key-hk_mnav{display:none}}
+[class*="st-key-hk_go_"] button{border-radius:999px;padding:.15rem .8rem;min-height:0;font-size:.85rem;
+ border-color:#fed7aa;background:#fff7ed;color:#b45309}
+.hk-series{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:.5rem;margin:.3rem 0 .8rem}
+.hk-sc{border:1px solid #dfe7ef;border-radius:10px;overflow:hidden;background:#fff}
+.hk-sc.mine{box-shadow:0 0 0 2px #f3d77a}
+.hk-sc .tm{display:flex;align-items:center;gap:.45rem;padding:.32rem .55rem;border-left:5px solid var(--m)}
+.hk-sc .tm.out{opacity:.55}
+.hk-sc .crest{width:26px;height:26px;border-radius:50%;background:var(--m);border:2px solid var(--r);color:#fff;
+ font-size:.58rem;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none}
+.hk-sc .nm{flex:1;font-weight:650;color:#0b2540;font-size:.9rem}.hk-sc .w{font-weight:800;font-size:1.1rem;color:#0b2540}
+.hk-sc .ft{padding:.25rem .55rem;background:#f8fafc;color:#5a6f82;font-size:.76rem;border-top:1px solid #eef2f6}
 </style>
 """
 
@@ -354,3 +378,47 @@ def timeline(st: Any, items: Iterable[tuple[str, str]], family: str = "insights"
                    for w, x in items)
     if rows:
         st.markdown(f'<div class="hk-feed" style="{_vars(family)}">{rows}</div>', unsafe_allow_html=True)
+
+
+def section_nav(st: Any, key: str, options: list[str], label: str = "Section") -> str:
+    """Baseball's section buttons: one row of pills, on every screen size, that shows one section at a time."""
+    with st.container(key="hk_nav"):
+        if st.session_state.get(key) not in options:
+            st.session_state[key] = options[0]
+        return st.radio(label, options, horizontal=True, key=key, label_visibility="collapsed")
+
+
+def phone_nav(st: Any, key: str, options: list[str], current: str, on_pick: Any) -> None:
+    """Section buttons shown only on phones, where the sidebar is folded away. ``on_pick(choice)`` moves there."""
+    def picked() -> None:
+        on_pick(st.session_state[key])
+
+    with st.container(key="hk_mnav"):
+        st.session_state[key] = current if current in options else options[0]
+        st.radio("Go to", options, horizontal=True, key=key, on_change=picked, label_visibility="collapsed")
+
+
+def shortcuts(st: Any, items: Iterable[tuple[str, Any]], prefix: str) -> None:
+    """Baseball's "other tools" chips: small buttons that jump to a related page. (label, on_click)."""
+    items = list(items)
+    if not items:
+        return
+    cols = st.columns(len(items))
+    for i, (text, action) in enumerate(items):
+        with cols[i]:
+            st.button(text, key=f"hk_go_{prefix}_{i}", on_click=action)
+
+
+def series_cards(st: Any, cards: Iterable[dict]) -> None:
+    """Playoff series as small cards: {teams: (a, b), names: (..), wins: (wa, wb), winner, note, mine}."""
+    out = []
+    for c in cards:
+        rows = ""
+        for tri, name, w in zip(c["teams"], c["names"], c["wins"]):
+            gone = c.get("winner") and c["winner"] != tri
+            rows += (f'<div class="tm{" out" if gone else ""}" style="{_team_vars(tri)}"><div class="crest">'
+                     f'{escape(tri)}</div><div class="nm">{escape(name)}</div><div class="w">{int(w)}</div></div>')
+        out.append(f'<div class="hk-sc{" mine" if c.get("mine") else ""}">{rows}<div class="ft">{escape(c["note"])}'
+                   '</div></div>')
+    if out:
+        st.markdown(f'<div class="hk-series">{"".join(out)}</div>', unsafe_allow_html=True)
