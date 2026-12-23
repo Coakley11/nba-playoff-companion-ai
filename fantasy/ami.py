@@ -108,7 +108,9 @@ def answer(question: str, ctx: Context) -> list[str]:
     if re.search(r"\b(draft|pick next|take next|next pick|on the clock)\b", q) and ctx.draft:
         if ctx.draft["status"] == dr.COMPLETE:
             return ["The draft is over. Ask about pickups, trades or your weak categories."]
-        plan = STRATEGIES[ctx.draft.get("strategies", {}).get(ctx.team_id, "balanced")]
+        from fantasy.strategy import resolve
+
+        plan = resolve(ctx.draft.get("strategies", {}).get(ctx.team_id, "balanced"), ctx.draft.get("custom_strategies"))
         recs = dr.recommend(ctx.draft, ctx.team_id, 3)
         return [f"For your {plan['name'].lower()} plan I would take {recs[0]['player']['name']}: "
                 f"{'; '.join(recs[0]['reasons'])}.",

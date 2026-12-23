@@ -134,6 +134,19 @@ CSS = """
 .hk-feed .e:before{content:"";position:absolute;left:-1.3rem;top:.62rem;width:10px;height:10px;border-radius:50%;
  background:var(--hk-c);border:2px solid #fff}
 .hk-feed .w{font-size:.74rem;font-weight:700;color:#5a6f82;letter-spacing:.03em}.hk-feed .x{color:#0b2540}
+.st-key-hk_nav [role="radiogroup"],.st-key-hk_mnav [role="radiogroup"]{gap:.35rem;flex-wrap:wrap}
+.st-key-hk_nav label[data-baseweb="radio"],.st-key-hk_mnav label[data-baseweb="radio"]{border:1px solid #dfe7ef;
+ border-radius:999px;padding:.22rem .75rem;background:#fff;margin:0;color:#0b2540}
+.st-key-hk_nav label[data-baseweb="radio"] > div:first-child,
+.st-key-hk_mnav label[data-baseweb="radio"] > div:first-child{display:none}
+.st-key-hk_nav label[data-baseweb="radio"]:has(input:checked){background:#fff7ed;border-color:#b45309;color:#b45309;
+ font-weight:700}
+.st-key-hk_mnav label[data-baseweb="radio"]:has(input:checked){background:#f0fdfa;border-color:#0f766e;color:#0f766e;
+ font-weight:700}
+.st-key-hk_nav{border-bottom:1px solid #eef2f6;padding-bottom:.5rem;margin-bottom:.4rem}
+@media (min-width:641px){.st-key-hk_mnav{display:none}}
+[class*="st-key-hk_go_"] button{border-radius:999px;padding:.15rem .8rem;min-height:0;font-size:.85rem;
+ border-color:#fed7aa;background:#fff7ed;color:#b45309}
 </style>
 """
 
@@ -354,3 +367,32 @@ def timeline(st: Any, items: Iterable[tuple[str, str]], family: str = "insights"
                    for w, x in items)
     if rows:
         st.markdown(f'<div class="hk-feed" style="{_vars(family)}">{rows}</div>', unsafe_allow_html=True)
+
+
+def section_nav(st: Any, key: str, options: list[str], label: str = "Section") -> str:
+    """Baseball's section buttons: one row of pills, on every screen size, that shows one section at a time."""
+    with st.container(key="hk_nav"):
+        if st.session_state.get(key) not in options:
+            st.session_state[key] = options[0]
+        return st.radio(label, options, horizontal=True, key=key, label_visibility="collapsed")
+
+
+def phone_nav(st: Any, key: str, options: list[str], current: str, on_pick: Any) -> None:
+    """Section buttons shown only on phones, where the sidebar is folded away. ``on_pick(choice)`` moves there."""
+    def picked() -> None:
+        on_pick(st.session_state[key])
+
+    with st.container(key="hk_mnav"):
+        st.session_state[key] = current if current in options else options[0]
+        st.radio("Go to", options, horizontal=True, key=key, on_change=picked, label_visibility="collapsed")
+
+
+def shortcuts(st: Any, items: Iterable[tuple[str, Any]], prefix: str) -> None:
+    """Baseball's "other tools" chips: small buttons that jump to a related page. (label, on_click)."""
+    items = list(items)
+    if not items:
+        return
+    cols = st.columns(len(items))
+    for i, (text, action) in enumerate(items):
+        with cols[i]:
+            st.button(text, key=f"hk_go_{prefix}_{i}", on_click=action)

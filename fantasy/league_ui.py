@@ -457,18 +457,20 @@ def _my_draft(s: Screen, g: dict, draft: dict, team: str) -> None:
         _room_action(s, g["id"], lambda d: dr.pick(d, team, pid, number, time.time()))
 
     a, b = st.columns(2, vertical_alignment="bottom")
-    plans = choices(settings)
-    current = draft["strategies"].get(team, "balanced")
-    plan = a.selectbox("Your strategy (private)", plans, index=plans.index(current), key="room_strategy",
-                       format_func=lambda k: STRATEGIES[k]["name"])
-    if plan != current:
-        _room_action(s, g["id"], lambda d: dr.set_strategy(d, team, plan))
+    from fantasy import strategy_ui
+    from fantasy.strategy import name_of, resolve
+
+    plans, at, mine, apply = strategy_ui.draft_choice(st, draft, team, settings)
+    plan = a.selectbox("Your strategy (private)", plans, index=at, key="room_strategy",
+                       format_func=lambda k: name_of(k, mine))
+    if plan != plans[at]:
+        _room_action(s, g["id"], lambda d: apply(d, plan))
         _again(st)
     away = next(t["auto"] for t in draft["teams"] if t["id"] == team)
     if b.toggle("Draft for me", value=away, key=f"room_auto_{away}") != away:
         _room_action(s, g["id"], lambda d: dr.set_auto(d, team, not away))
         _again(st)
-    st.caption(STRATEGIES[plan]["about"])
+    st.caption(resolve(plan, mine)["about"])
     from fantasy.ui import fit_stars
 
     look.section(st, "draft", "🧠", "Draft coach", "The best fits for your roster and plan right now, and why.")

@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 from fantasy.lineup import open_slots, roster_fits
 from fantasy.rules import CATEGORIES, POSITIONS, Settings
-from fantasy.strategy import BALANCED, STRATEGIES, plan_value
+from fantasy.strategy import BALANCED, STRATEGIES, plan_value, resolve
 from fantasy.valuation import team_profile
 
 WAITING, LIVE, PAUSED, COMPLETE = "waiting", "live", "paused", "complete"
@@ -227,10 +227,23 @@ def set_queue(draft: dict, team_id: str, player_ids: list[str]) -> None:
 def set_strategy(draft: dict, team_id: str, strategy: str) -> None:
     if team_id not in draft["queues"]:
         raise DraftError("That team is not in this draft.")
-    if strategy not in STRATEGIES:
+    if strategy not in STRATEGIES and strategy not in draft.get("custom_strategies", {}):
         raise DraftError("That is not a draft strategy.")
     draft["strategies"][team_id] = strategy
     _touch(draft)
+
+
+def use_custom_strategy(draft: dict, team_id: str, key: str, plan: dict) -> None:
+    """Bring one of the manager's saved strategies into this draft and follow it."""
+    from fantasy.strategy import CUSTOM_PREFIX, custom
+
+    if not key.startswith(CUSTOM_PREFIX):
+        raise DraftError("That is not a saved strategy.")
+    checked = custom(plan["name"], plan.get("favour", ()), plan.get("ignore", ()), plan.get("positions", ()),
+                     plan.get("durable", False), plan.get("strength", 2), "")  # notes stay with the manager
+    own = f"{key.split('@')[0]}@{team_id}"  # per team, so two managers' strategies never overwrite each other
+    draft.setdefault("custom_strategies", {})[own] = checked
+    set_strategy(draft, team_id, own)
 
 
 def set_auto(draft: dict, team_id: str, on: bool) -> None:
@@ -256,6 +269,7 @@ def scarcity(draft: dict) -> dict[str, float]:
     """
     teams, starters = len(draft["teams"]), [s for s in _settings(draft).slots if s != "BN"]
     left = available(draft)
+    gaps = [open_slots(roster(draft, t["id"]), starters) for t in draft["teams"]]  # once per team, not per position
     out = {}
     for pos in POSITIONS:
         here = sorted((p["value"] for p in left if pos in p["positions"]), reverse=True)
@@ -263,7 +277,7 @@ def scarcity(draft: dict) -> dict[str, float]:
             out[pos] = 2.0
             continue
         bar = here[min(len(here), teams) - 1]
-        need = sum(pos in open_slots(roster(draft, t["id"]), starters) for t in draft["teams"])
+        need = sum(pos in g for g in gaps)
         out[pos] = round(max(need, 1) / max(1, sum(v >= bar for v in here)), 3)
     return out
 
@@ -299,25 +313,30 @@ def recommend(draft: dict, team_id: str, limit: int = 5) -> list[dict]:
     open_now = open_slots(mine, starters)
     categories = settings.scoring == CATEGORIES
     profile = team_profile(mine, settings.categories) if categories and mine else {}
-    given_up = STRATEGIES[draft.get("strategies", {}).get(team_id, BALANCED)]["ignore"]
-    weak = [c for c in sorted(profile, key=profile.get) if c not in given_up][:3]  # never chase what the plan gives up
+    own = draft.get("custom_strategies", {})
     plan = draft.get("strategies", {}).get(team_id, BALANCED)
-    ranked = sorted(addable(draft, team_id), key=lambda p: (-plan_value(p, plan, settings), p["rank"]))
+    given_up = resolve(plan, own)["ignore"]
+    weak = [c for c in sorted(profile, key=profile.get) if c not in given_up][:3]  # never chase what the plan gives up
+    ranked = sorted(addable(draft, team_id), key=lambda p: (-plan_value(p, plan, settings, own), p["rank"]))
     candidates = ranked[: max(40, limit * 8)]
     tight, now, nxt = scarcity(draft), len(draft["picks"]) + 1, next_turn(draft, team_id)
     place = {q["id"]: i for i, q in enumerate(sorted(available(draft), key=lambda q: q["rank"]))}
     spread = abs(candidates[0]["value"]) if candidates else 1.0
-    out = []
+    out, after = [], {}
     for p in candidates:
-        score, reasons = plan_value(p, plan, settings), [f"No. {p['rank']} on the board"]
+        score, reasons = plan_value(p, plan, settings, own), [f"No. {p['rank']} on the board"]
         if score > p["value"] + 0.75:
-            reasons.append(f"suits your {STRATEGIES[plan]['name'].lower()} plan")
-        fills = [s for s in open_now if len(open_slots(mine + [p], starters)) < len(open_now) and s not in ("UTIL",)]
+            chosen = resolve(plan, own)
+            reasons.append(f"suits your {chosen['name'] if chosen.get('custom') else chosen['name'].lower()} plan")
+        key = tuple(p["positions"])
+        if key not in after:  # depends only on his positions, so work it out once per set of positions
+            after[key] = len(open_slots(mine + [p], starters))
+        fills = [s for s in open_now if after[key] < len(open_now) and s not in ("UTIL",)]
         natural = next((s for s in fills if s in p["positions"]), None)
         if natural:
             score += 0.5 if categories else 1.5
             reasons.append(f"fills your open {natural} spot")
-        elif len(open_slots(mine + [p], starters)) == len(open_now) and open_now:
+        elif after[key] == len(open_now) and open_now:
             score -= 1.0 if categories else 3.0
             reasons.append("would start on your bench")
         helps = [c for c in weak if p.get("z", {}).get(c, 0) > 0.75]
